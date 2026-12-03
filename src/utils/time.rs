@@ -1,6 +1,6 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
 
-// parse syslog timestamp (e.g. "Mar 10 10:00:00")
+// parse syslog timestamp (e.g. "mar 10 10:00:00")
 pub fn parse_syslog_timestamp(raw: &str) -> anyhow::Result<DateTime<Utc>> {
     let year = Utc::now().format("%Y");
     let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");

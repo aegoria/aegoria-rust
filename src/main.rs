@@ -21,8 +21,10 @@ const BANNER: &str = r#"
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // logs go to stderr so stdout carries only the report json in cli mode
     tracing_subscriber::fmt()
         .with_env_filter("aegoria_rust=info")
+        .with_writer(std::io::stderr)
         .init();
 
     // check for cli subcommand
@@ -32,7 +34,7 @@ async fn main() -> anyhow::Result<()> {
 
     println!("{}", BANNER);
 
-    let config = utils::config::Config::default();
+    let config = utils::config::Config::from_env();
     let addr = format!("{}:{}", config.api_host, config.api_port);
     let state = AppState::new(config);
 

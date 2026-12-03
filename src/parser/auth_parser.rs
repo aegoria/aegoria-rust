@@ -23,10 +23,13 @@ impl Parser for AuthParser {
             bail!("line too short for auth log");
         }
 
-        let timestamp_str = &raw_line[..15];
+        // checked slicing: a multibyte char at the boundary would panic with [..15]
+        let (Some(timestamp_str), Some(remainder)) = (raw_line.get(..15), raw_line.get(16..))
+        else {
+            bail!("auth log line is not ascii-aligned");
+        };
         let timestamp = parse_syslog_timestamp(timestamp_str).context("bad auth log timestamp")?;
 
-        let remainder = &raw_line[16..];
         let mut parts = remainder.splitn(2, ' ');
         let hostname = parts.next().unwrap_or("unknown").to_string();
         let rest = parts.next().unwrap_or("");
@@ -85,7 +88,7 @@ fn classify_auth_event(process_name: &str, message: &str) -> anyhow::Result<Auth
     let msg = message.to_lowercase();
     let pname = process_name.to_lowercase();
 
-    // failed ssh password (T1110 brute force)
+    // failed ssh password (t1110 brute force)
     if msg.starts_with("failed password") {
         return Ok(AuthInfo {
             event_type: EventType::Authentication,
@@ -98,7 +101,7 @@ fn classify_auth_event(process_name: &str, message: &str) -> anyhow::Result<Auth
         });
     }
 
-    // invalid user attempt (T1078 valid accounts)
+    // invalid user attempt (t1078 valid accounts)
     if msg.starts_with("invalid user") {
         return Ok(AuthInfo {
             event_type: EventType::Authentication,
@@ -124,7 +127,7 @@ fn classify_auth_event(process_name: &str, message: &str) -> anyhow::Result<Auth
         });
     }
 
-    // sudo usage (T1548 abuse elevation)
+    // sudo usage (t1548 abuse elevation)
     if pname == "sudo" {
         return Ok(AuthInfo {
             event_type: EventType::PrivilegeEscalation,
@@ -166,7 +169,7 @@ fn extract_after(message: &str, keyword: &str) -> Option<String> {
     Some(after.split_whitespace().next()?.to_string())
 }
 
-// extract "port NNNN" from message
+// extract "port nnnn" from message
 fn extract_port(message: &str) -> Option<u16> {
     let idx = message.to_lowercase().find("port ")?;
     message[idx + 5..]
@@ -236,6 +239,12 @@ mod tests {
     #[test]
     fn rejects_short_line() {
         assert!(parser().parse("short").is_err());
+    }
+
+    #[test]
+    fn rejects_multibyte_boundary_without_panic() {
+        // byte 14..16 is one char, so a plain [..15] slice would panic here
+        assert!(parser().parse("Mar 10 10:00:0\u{e9} host sshd[1]: x").is_err());
     }
 
     #[test]

@@ -1,0 +1,148 @@
+Nov 28 06:01:25 db-prod-02 CRON[26174]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:02:08 db-prod-02 systemd[13130]: Started Rotate log files.
+Nov 28 06:02:20 web-prod-01 CRON[16860]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:03:49 web-prod-01 systemd[11706]: Finished Cleanup of Temporary Directories.
+Nov 28 06:04:08 db-prod-02 CRON[15403]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:04:33 db-prod-02 systemd[26374]: Started Daily apt download activities.
+Nov 28 06:05:02 db-prod-02 CRON[18248]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:06:27 db-prod-02 systemd[17517]: Started Daily apt download activities.
+Nov 28 06:07:57 web-prod-01 CRON[861]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:08:26 web-prod-01 systemd[6756]: Finished Cleanup of Temporary Directories.
+Nov 28 06:08:31 web-prod-01 CRON[26363]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:09:17 web-prod-01 systemd[14461]: Finished Cleanup of Temporary Directories.
+Nov 28 06:09:48 web-prod-01 CRON[20334]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:10:59 web-prod-01 systemd[17559]: Started Daily apt download activities.
+Nov 28 06:12:01 web-prod-01 CRON[29751]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:13:11 web-prod-01 systemd[16277]: Started Daily apt download activities.
+Nov 28 06:13:23 db-prod-02 CRON[23524]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:13:34 db-prod-02 systemd[29910]: Started Daily apt download activities.
+Nov 28 06:14:10 web-prod-01 CRON[29056]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:15:24 web-prod-01 systemd[5213]: Started Daily apt download activities.
+Nov 28 06:15:47 db-prod-02 CRON[2133]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:16:50 db-prod-02 systemd[11680]: Finished Cleanup of Temporary Directories.
+Nov 28 06:18:10 db-prod-02 CRON[8939]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:18:41 db-prod-02 systemd[6575]: Finished Cleanup of Temporary Directories.
+Nov 28 06:19:05 web-prod-01 CRON[7556]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:19:51 web-prod-01 systemd[13176]: Finished Cleanup of Temporary Directories.
+Nov 28 06:21:15 web-prod-01 CRON[10840]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:21:22 web-prod-01 systemd[17993]: Started Daily apt download activities.
+Nov 28 06:22:17 web-prod-01 CRON[28939]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:22:49 web-prod-01 systemd[30356]: Started Rotate log files.
+Nov 28 06:23:11 db-prod-02 CRON[20736]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:23:45 db-prod-02 systemd[12929]: Started Rotate log files.
+Nov 28 06:24:56 web-prod-01 CRON[27154]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:25:49 web-prod-01 systemd[4872]: Finished Cleanup of Temporary Directories.
+Nov 28 06:26:49 web-prod-01 CRON[4025]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:27:24 web-prod-01 systemd[10172]: Finished Cleanup of Temporary Directories.
+Nov 28 06:28:03 web-prod-01 CRON[19304]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:29:33 web-prod-01 systemd[31438]: Started Daily apt download activities.
+Nov 28 06:30:48 web-prod-01 CRON[16561]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:30:54 web-prod-01 systemd[5172]: Started Rotate log files.
+Nov 28 06:31:56 web-prod-01 CRON[24390]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:32:02 web-prod-01 systemd[6043]: Finished Cleanup of Temporary Directories.
+Nov 28 06:33:26 web-prod-01 CRON[26488]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:34:29 web-prod-01 systemd[23650]: Started Rotate log files.
+Nov 28 06:35:18 db-prod-02 CRON[26259]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:35:35 db-prod-02 systemd[26022]: Finished Cleanup of Temporary Directories.
+Nov 28 06:36:03 web-prod-01 CRON[5442]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:36:32 web-prod-01 systemd[3791]: Finished Cleanup of Temporary Directories.
+Nov 28 06:37:52 web-prod-01 CRON[8345]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:38:51 web-prod-01 systemd[7752]: Started Daily apt download activities.
+Nov 28 06:39:04 db-prod-02 CRON[2717]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:40:31 db-prod-02 systemd[21970]: Started Daily apt download activities.
+Nov 28 06:42:01 web-prod-01 CRON[30211]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:42:12 web-prod-01 systemd[17990]: Started Daily apt download activities.
+Nov 28 06:42:52 web-prod-01 CRON[5409]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:42:56 web-prod-01 systemd[28003]: Finished Cleanup of Temporary Directories.
+Nov 28 06:43:01 db-prod-02 CRON[25075]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:43:12 db-prod-02 systemd[3222]: Finished Cleanup of Temporary Directories.
+Nov 28 06:44:16 web-prod-01 CRON[5992]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:45:23 web-prod-01 systemd[22407]: Started Daily apt download activities.
+Nov 28 06:46:37 web-prod-01 CRON[21261]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:47:01 web-prod-01 systemd[13993]: Finished Cleanup of Temporary Directories.
+Nov 28 06:47:28 web-prod-01 CRON[14613]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:48:26 web-prod-01 systemd[31751]: Started Daily apt download activities.
+Nov 28 06:49:32 db-prod-02 CRON[12318]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:49:39 db-prod-02 systemd[25766]: Started Rotate log files.
+Nov 28 06:49:56 db-prod-02 CRON[29652]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:50:03 db-prod-02 systemd[23132]: Finished Cleanup of Temporary Directories.
+Nov 28 06:51:29 web-prod-01 CRON[1639]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:52:51 web-prod-01 systemd[14522]: Finished Cleanup of Temporary Directories.
+Nov 28 06:54:06 db-prod-02 CRON[17048]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:54:21 db-prod-02 systemd[15353]: Started Daily apt download activities.
+Nov 28 06:54:54 db-prod-02 CRON[26587]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:55:50 db-prod-02 systemd[5667]: Finished Cleanup of Temporary Directories.
+Nov 28 06:56:41 web-prod-01 CRON[20562]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:57:05 web-prod-01 systemd[27310]: Started Daily apt download activities.
+Nov 28 06:57:41 db-prod-02 CRON[5256]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:57:58 db-prod-02 systemd[25323]: Finished Cleanup of Temporary Directories.
+Nov 28 06:58:02 web-prod-01 CRON[2122]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 06:58:51 web-prod-01 systemd[4351]: Started Daily apt download activities.
+Nov 28 07:00:08 db-prod-02 CRON[30548]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:01:03 db-prod-02 systemd[3269]: Started Rotate log files.
+Nov 28 07:02:14 web-prod-01 CRON[21989]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:02:49 web-prod-01 systemd[3590]: Started Daily apt download activities.
+Nov 28 07:02:58 db-prod-02 CRON[8642]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:03:43 db-prod-02 systemd[11451]: Started Rotate log files.
+Nov 28 07:03:51 web-prod-01 CRON[28984]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:04:01 web-prod-01 systemd[30936]: Started Rotate log files.
+Nov 28 07:04:26 web-prod-01 CRON[20005]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:05:36 web-prod-01 systemd[21881]: Started Rotate log files.
+Nov 28 07:06:29 web-prod-01 CRON[24445]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:06:59 web-prod-01 systemd[26324]: Started Rotate log files.
+Nov 28 07:07:19 db-prod-02 CRON[13127]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:08:12 db-prod-02 systemd[6150]: Started Rotate log files.
+Nov 28 07:08:50 web-prod-01 CRON[23638]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:09:26 web-prod-01 systemd[3773]: Finished Cleanup of Temporary Directories.
+Nov 28 07:09:46 web-prod-01 CRON[17064]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:11:13 web-prod-01 systemd[5304]: Started Daily apt download activities.
+Nov 28 07:11:55 db-prod-02 CRON[3355]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:12:48 db-prod-02 systemd[20738]: Started Rotate log files.
+Nov 28 07:13:11 db-prod-02 CRON[7887]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:13:23 db-prod-02 systemd[23512]: Finished Cleanup of Temporary Directories.
+Nov 28 07:14:33 web-prod-01 CRON[20464]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:15:50 web-prod-01 systemd[23078]: Started Daily apt download activities.
+Nov 28 07:16:32 db-prod-02 CRON[19769]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:17:14 db-prod-02 systemd[31026]: Finished Cleanup of Temporary Directories.
+Nov 28 07:17:40 db-prod-02 CRON[1338]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:19:02 db-prod-02 systemd[28705]: Finished Cleanup of Temporary Directories.
+Nov 28 07:20:03 db-prod-02 CRON[25330]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:20:16 db-prod-02 systemd[7954]: Finished Cleanup of Temporary Directories.
+Nov 28 07:21:36 web-prod-01 CRON[19577]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:22:12 web-prod-01 systemd[15084]: Started Rotate log files.
+Nov 28 07:23:12 web-prod-01 CRON[1203]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:23:52 web-prod-01 systemd[18917]: Finished Cleanup of Temporary Directories.
+Nov 28 07:23:57 web-prod-01 CRON[25833]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:25:05 web-prod-01 systemd[20553]: Started Daily apt download activities.
+Nov 28 07:26:15 db-prod-02 CRON[22603]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:27:44 db-prod-02 systemd[24193]: Started Daily apt download activities.
+Nov 28 07:27:52 db-prod-02 CRON[27698]: (root) CMD (/usr/lib/php/sessionclean)
+Nov 28 07:29:16 db-prod-02 systemd[27486]: Started Daily apt download activities.
+Nov 28 07:01:50 web-prod-01 nmap[17467]: Starting Nmap 7.94 scan of 10.0.8.0/24
+Nov 28 07:02:41 web-prod-01 hydra[30389]: hydra v9.5 started against 10.0.8.23 ssh
+Nov 28 07:03:42 web-prod-01 kernel[28197]: segfault in libc.so.6 error 4
+Nov 28 07:04:02 db-prod-02 systemd[14473]: Started Session of user deploy.
+Nov 28 07:05:11 web-prod-01 systemd[9700]: Started Session of user deploy.
+Nov 28 07:06:17 db-prod-02 systemd[24980]: Started Session of user deploy.
+Nov 28 07:07:00 web-prod-01 systemd[27723]: Started Session of user deploy.
+Nov 28 07:08:24 web-prod-01 systemd[11253]: Started Session of user deploy.
+Nov 28 07:09:15 web-prod-01 systemd[15026]: Started Session of user deploy.
+Nov 28 07:10:39 db-prod-02 systemd[16015]: Started Session of user deploy.
+Nov 28 07:11:28 web-prod-01 systemd[8721]: Started Session of user deploy.
+Nov 28 07:12:58 db-prod-02 systemd[18611]: Started Session of user deploy.
+Nov 28 07:13:34 web-prod-01 systemd[21015]: Started Session of user deploy.
+Nov 28 07:13:53 db-prod-02 systemd[29366]: Started Session of user deploy.
+Nov 28 07:15:18 web-prod-01 systemd[16949]: Started Session of user deploy.
+Nov 28 07:16:14 db-prod-02 systemd[5911]: Started Session of user deploy.
+Nov 28 07:16:41 db-prod-02 systemd[19164]: Started Session of user deploy.
+Nov 28 07:16:59 db-prod-02 systemd[29037]: Started Session of user deploy.
+Nov 28 07:18:01 web-prod-01 systemd[9315]: Started Session of user deploy.
+Nov 28 07:19:31 db-prod-02 systemd[7548]: Started Session of user deploy.
+Nov 28 07:20:41 db-prod-02 systemd[1060]: Started Session of user deploy.
+Nov 28 07:21:29 db-prod-02 systemd[15692]: Started Session of user deploy.
+Nov 28 07:21:45 db-prod-02 systemd[15906]: Started Session of user deploy.
+Nov 28 07:22:46 web-prod-01 systemd[13977]: Started Session of user deploy.
+Nov 28 07:23:00 web-prod-01 systemd[30064]: Started Session of user deploy.
+Nov 28 07:24:01 db-prod-02 systemd[28575]: Started Session of user deploy.
+Nov 28 07:25:15 db-prod-02 systemd[3124]: Started Session of user deploy.
+Nov 28 07:25:19 web-prod-01 systemd[4532]: Started Session of user deploy.

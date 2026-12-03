@@ -161,7 +161,7 @@ pub async fn post_scan(
     let analysis = BehaviorEngine.analyze(&all_events);
     let events_analyzed = events_parsed;
     info!(
-        "pipeline: analysis complete — {} bursts, {} escalations, {} correlations",
+        "pipeline: analysis complete: {} bursts, {} escalations, {} correlations",
         analysis.failed_logins,
         analysis.privilege_escalations,
         analysis.correlation_findings.len()
@@ -194,7 +194,7 @@ pub async fn post_scan(
     }
 
     info!(
-        "pipeline: scan complete — {} events in {}ms",
+        "pipeline: scan complete: {} events in {}ms",
         events_parsed, duration_ms
     );
 

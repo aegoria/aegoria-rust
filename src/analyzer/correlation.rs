@@ -98,11 +98,12 @@ pub fn correlate_connections_and_suspicious_port(events: &[TelemetryEvent]) -> V
     findings
 }
 
+// token match so "masscan.exe" and "/usr/bin/nmap" count, but substrings do not
 fn is_recon_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "nmap" | "masscan" | "nikto" | "gobuster" | "dirb" | "wfuzz"
-    )
+    const RECON_TOOLS: &[&str] = &["nmap", "masscan", "nikto", "gobuster", "dirb", "wfuzz"];
+    super::anomaly_patterns::name_tokens(name)
+        .iter()
+        .any(|t| RECON_TOOLS.contains(&t.as_str()))
 }
 
 #[cfg(test)]

@@ -1,300 +1,183 @@
-## Aegoria Telemetry Engine
-**observe. detect. protect.**
+<div align="center">
 
-Aegoria is a lightweight telemetry engine that turns raw system logs into structured security intelligence.
+# aegoria-rust
 
-Instead of manually digging through thousands of log lines, Aegoria collects logs, parses them into structured events, analyzes behavioral patterns, correlates suspicious activity, and generates a clear security report through a simple API.
+**the telemetry engine of [aegoria](https://github.com/aegoria)**
 
-The goal of this project is to demonstrate a complete **security telemetry pipeline** — from log ingestion to threat analysis and reporting.
+raw system logs in, a structured, scored security report out.
 
----
+![rust](https://img.shields.io/badge/rust-2024%20edition-141412?style=flat-square&labelColor=0b0b0a)
+![axum](https://img.shields.io/badge/api-axum%20%2F%20tokio-141412?style=flat-square&labelColor=0b0b0a)
+![speed](https://img.shields.io/badge/10k%20events-~3%20ms-e0623a?style=flat-square&labelColor=0b0b0a)
+![port](https://img.shields.io/badge/port-3000-141412?style=flat-square&labelColor=0b0b0a)
 
-## What Aegoria Does
-
-At a high level, Aegoria converts messy log data into actionable insights.
-
-Pipeline overview:
-
-System Logs > Collectors > Parsers > Telemetry Events > Threat Intelligence Enrichment > Behavioral Analysis > Correlation Engine > Risk Scoring > Security Report > API / CLI Output
-
-
-The result is a structured report describing system activity, potential threats, and recommended actions.
+</div>
 
 ---
 
-## Core Capabilities
+## what it does
 
-### Log Ingestion
-Reads logs from system sources such as:
+instead of digging through thousands of log lines by hand, the engine collects them, turns each line into a typed event, looks for attack patterns across events and writes one report that says what happened, how risky it is and what to do next.
 
-- syslog
-- authentication logs
-
-### Structured Telemetry Events
-Every log entry is normalized into a consistent `TelemetryEvent` structure.
-
-### Behavioral Anomaly Detection
-Detects suspicious activity patterns such as:
-
-- repeated login failures
-- privilege escalation
-- suspicious process execution
-- abnormal network behavior
-
-### Threat Intelligence Enrichment
-Events are enriched with known malicious indicators such as suspicious IP addresses.
-
-### Attack Timeline Reconstruction
-Events are reconstructed chronologically to help understand how an attack unfolded.
-
-### Risk Scoring
-Security risk is calculated using a weighted scoring system.
-
-### Security Reporting
-The system produces a structured JSON report containing:
-
-- detected threats
-- risk level
-- attack timeline
-- recommendations
-
----
-
-## Architecture
-
-built as a modular pipeline.
-
-logs
-  │
-collector
-  │
-parser
-  │
-telemetry events
-  │
-behavior engine
-  │
-correlation engine
-  │
-risk scoring
-  │
-report builder
-  │
-api / cli
-
---- 
-
-## Project Structure
-
-src/
-  core/           core data structures
-  collector/      log ingestion
-  parser/         log parsing
-  analyzer/       anomaly detection and correlation
-  risk/           risk scoring engine
-  reports/        report generation
-  threat_intel/   threat enrichment
-  streaming/      real-time log monitoring
-  api/            REST API server
-  utils/          configuration and helpers
-  cli/            command line tools
-
-tests/
-  integration and dataset tests
-
-testdata/
-  synthetic log datasets
-
-benches/
-  performance benchmarks
-
----
-
-## API Endpoints
-
-| Endpoint        | Method | Description                     |
-| --------------- | ------ | ------------------------------- |
-| `/health`       | GET    | service information             |
-| `/docs`         | GET    | API documentation               |
-| `/scan`         | POST   | run full telemetry pipeline     |
-| `/report`       | GET    | retrieve latest security report |
-| `/timeline`     | GET    | attack timeline                 |
-| `/stream/start` | POST   | start real-time log streaming   |
-| `/stream/stop`  | POST   | stop streaming                  |
-
----
-
-## Quick Start
-
-Clone this repository
+```mermaid
+flowchart LR
+    a[(syslog<br/>auth.log)] --> b[collector] --> c[parser] --> d[telemetry<br/>events]
+    d --> e[threat intel] --> f[behavior<br/>engine] --> g[correlation] --> h[risk score]
+    h --> i[report builder]
+    i --> j{{api :3000}}
+    i --> k{{cli / json}}
 ```
-git clone https://github.com/Aegoria/aegoria-rust.git
+
+| stage | what happens |
+| :-- | :-- |
+| **collect** | reads syslog and auth logs, live or from a directory |
+| **parse** | normalizes every line into one `TelemetryEvent` shape, never panics on odd input |
+| **enrich** | tags known bad source addresses |
+| **detect** | failed login bursts, privilege escalation, offensive tools (`nmap`, `hydra`, `hashcat`...), abnormal network use |
+| **correlate** | links events into stories, like failed logins followed by an escalation for the same user |
+| **score** | weighted 0 to 100 risk score with a level from low to critical |
+| **report** | timeline, threats, event mix, top sources and recommendations as json |
+
+---
+
+## quick start
+
+```bash
+git clone https://github.com/aegoria/aegoria-rust.git
 cd aegoria-rust
-```
-
-Build the project: 
-```
 cargo build
+cargo run            # api on http://127.0.0.1:3000
+cargo run -- demo    # one shot report over the bundled dataset, json on stdout
+cargo run -- ./logs  # one shot report over any directory of log files
 ```
 
-Run the telemetry engine:
-```
-cargo run
-```
+in cli mode the banner, progress and logs go to stderr and stdout carries only the report json, so it pipes cleanly:
 
-The API Server witll start at: 
-```
-http://localhost:3000
+```bash
+cargo run -q -- demo > report.json
 ```
 
 ---
 
-## Example Commands
+## api
 
-Check service health:
-```
-curl http://localhost:3000/health | jq
-```
+| method | path | returns |
+| :-: | :-- | :-- |
+| `get` | `/health` | status, service name, version, runtime |
+| `get` | `/docs` | this table as json |
+| `post` | `/scan` | runs the full pipeline over the configured logs |
+| `get` | `/report` | the latest security report |
+| `get` | `/timeline` | the latest attack timeline |
+| `post` | `/stream/start` | starts tailing the logs in real time |
+| `post` | `/stream/stop` | stops tailing |
 
-View API documentation:
-```
-curl http://localhost:3000/docs | jq
-```
-
-Run a security scan:
-```
-curl -X POST http://localhost:3000/scan | jq
-```
-
-Retrieve the latest report:
-```
-curl http://localhost:3000/report | jq
+```bash
+curl -s -X POST http://127.0.0.1:3000/scan
+curl -s http://127.0.0.1:3000/report | jq '.risk_score, .risk_level'
 ```
 
-View attack timeline:
-```
-curl http://localhost:3000/timeline | jq
+---
+
+## configuration
+
+every setting has a default; override any of them with an environment variable.
+
+| variable | default | meaning |
+| :-- | :-- | :-- |
+| `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` | system log to read |
+| `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` | auth log to read |
+| `AEGORIA_HOST` | `127.0.0.1` | bind address. loopback on purpose: the engine reads local logs |
+| `AEGORIA_PORT` | `3000` | api port |
+| `AEGORIA_MAX_SCAN_LINES` | `1000` | most lines read per file in one scan |
+
+---
+
+## the report
+
+<details>
+<summary>shape of <code>/report</code> and <code>demo</code> output</summary>
+
+```json
+{
+  "timestamp": "2026-12-03T18:31:57Z",
+  "system_health": { "...": "..." },
+  "risk_score": 100,
+  "risk_level": "critical",
+  "events_processed": 717,
+  "detected_threats": {
+    "failed_login_bursts": 3,
+    "privilege_escalations": 4,
+    "suspicious_processes": ["hashcat.exe", "hydra", "nmap"],
+    "network_anomalies": []
+  },
+  "attack_timeline": { "events": [{ "timestamp": "...", "event_type": "authentication", "severity": "high", "hostname": "web-prod-01" }] },
+  "correlation_findings": ["possible account compromise: failed logins then escalation by jdoe"],
+  "event_distribution": { "authentication": 250 },
+  "threat_tags_summary": ["brute_force", "privilege_escalation"],
+  "recommendations": ["3 login burst(s) detected. consider ip-based rate limiting or firewall rules."],
+  "pipeline_metrics": { "events_per_second": 210000, "pipeline_latency_ms": 3 }
+}
 ```
 
-Start real-time log monitoring:
-```
-curl -X POST http://localhost:3000/stream/start
-```
+</details>
 
-Stop streaming:
-```
-curl -X POST http://localhost:3000/stream/stop
-```
+---
 
---- 
+## synthetic dataset
 
-## Demo Mode
+`testdata/` holds a deterministic dataset in the formats the parsers read, so the demo and the dataset tests need no live logs.
 
-You can run the pipeline against the included synthetic dataset.
-```
-cargo run -- demo
-```
+| folder | files | lines | contains |
+| :-- | :-- | --: | :-- |
+| `linux/` | `auth.log`, `syslog` | 324 | ssh brute force, sudo escalation, recon tools |
+| `macos/` | `secure.log`, `system.log` | 200 | login bursts, admin escalation, normal operations |
+| `windows/` | `security.log`, `system.log` | 193 | password spraying, privilege logons, offensive tooling |
 
-This loads test logs, processes them through the full pipeline, and prints a formatted security report.
+regenerate it with `python scripts/generate_testdata.py` (fixed seed, same output every time).
 
---- 
+---
 
-## Running Tests
+## develop
 
-Run all tests:
-```
-cargo test
-```
-
-Dataset pipeline tests:
-```
-cargo test --test dataset_pipeline_test
-```
-
-Code quality check:
-```
+```bash
+cargo test                                   # unit, pipeline and dataset tests
+cargo test --test dataset_pipeline_test      # dataset tests only
 cargo clippy --all-targets --all-features -- -D warnings
-```
-
-Format code:
-```
 cargo fmt
+cargo bench                                  # criterion benchmarks
 ```
 
---- 
+| benchmark | time |
+| :-- | --: |
+| full pipeline, 10k events | ~3 ms |
+| analysis only | ~0.28 ms |
+| threat enrichment | ~1.6 ms |
 
-## Performance
+---
 
-Benchmark the pipeline:
-```
-cargo bench
-```
-
-Example benchmark results:
-```
-Full pipeline (10k events): ~3 ms
-Analysis only: ~0.28 ms
-Threat enrichment: ~1.6 ms
-Throughput: ~54k events/sec
-```
-
-## Synthetic Dataset
-
-The repository includes generated datasets for testing.
+## layout
 
 ```
-testdata/
-  linux/
-  macos/
-  windows/
+src/
+  core/          telemetry event, log source and risk types
+  collector/     syslog and auth log readers
+  parser/        line parsers
+  analyzer/      behavior engine, anomaly patterns, correlation, timeline
+  threat_intel/  ip reputation and enrichment
+  risk/          scoring engine
+  reports/       report builder and recommendations
+  streaming/     live log tailing
+  api/           axum routes and server
+  utils/         config and time helpers
+  cli.rs         demo and directory scan commands
+tests/           pipeline and dataset tests
+benches/         criterion benchmarks
+testdata/        synthetic logs
+scripts/         dataset generator
 ```
 
-The dataset includes:
-- SSH brute force attempts
-- privilege escalation events
-- suspicious process execution
-- network reconnaissance
-- system operations
+---
 
-Total coverage:
-150 files
-~2,400 log events
+## where it fits
 
-
-## Tech Stack
-Core engine
-- Rust
-- Tokio
-- Axum
-
-Testing and benchmarking
-- Criterion
-- Rust test framework
-
-Data format
-- JSON telemetry events
-
-## Current Status
-
-The telemetry engine currently supports:
-
-- full pipeline processing
-- real-time log streaming
-- threat intelligence enrichment
-- attack timeline reconstruction
-- structured security reporting
-- CLI testing tools
-- performance benchmarking
-
---- 
-
-## Improvements
-
-Planned extensions include:
-- machine learning anomaly detection
-- distributed log ingestion
-- external threat intelligence feeds
-- real-time alerting
-- advanced visualization dashboards
-
-thanks. please feel free to contact in case of doubt related to any steps or the pipeline.
+the [ai-model](https://github.com/aegoria/ai-model) orchestrator calls `/scan` and `/report`, or runs `aegoria-rust demo` directly when the api is not up, then sends the report on for ai analysis and into the [dashboard](https://github.com/aegoria/aegoria-monitoring-dashboard).

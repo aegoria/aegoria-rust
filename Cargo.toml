@@ -2,7 +2,7 @@
 name = "aegoria-rust"
 version = "0.1.0"
 edition = "2024"
-description = "Aegoria cybersecurity telemetry engine"
+description = "aegoria cybersecurity telemetry engine"
 
 [dependencies]
 axum = "0.8"

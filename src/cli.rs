@@ -48,16 +48,20 @@ pub fn try_run() -> anyhow::Result<Option<anyhow::Result<()>>> {
     Ok(None)
 }
 
+// banner and progress go to stderr so stdout stays pure json for the orchestrator
 fn run_demo() -> anyhow::Result<()> {
-    println!("{}", BANNER);
-    println!(" [demo] loading synthetic dataset from testdata/\n");
+    eprintln!("{}", BANNER);
+    eprintln!(" [demo] loading synthetic dataset from testdata/\n");
 
-    let testdata = Path::new("testdata");
-    if !testdata.exists() {
-        anyhow::bail!("testdata/ directory not found. run from project root.");
+    // prefer ./testdata, fall back to the crate root so the demo runs from any cwd
+    let local = Path::new("testdata").to_path_buf();
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+    let testdata = if local.is_dir() { local } else { bundled };
+    if !testdata.is_dir() {
+        anyhow::bail!("testdata/ directory not found next to the binary or the crate root");
     }
 
-    run_dataset(testdata)
+    run_dataset(&testdata)
 }
 
 fn run_dataset(dir: &Path) -> anyhow::Result<()> {

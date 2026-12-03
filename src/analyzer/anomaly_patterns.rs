@@ -76,6 +76,15 @@ pub fn detect_privilege_escalation(events: &[TelemetryEvent]) -> u32 {
     count
 }
 
+// split "/usr/bin/nc" or "hashcat.exe" into name tokens, so "nc" never matches "launchd"
+pub(crate) fn name_tokens(name: &str) -> Vec<String> {
+    name.to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 // match processes against known offensive tools
 pub fn detect_suspicious_processes(events: &[TelemetryEvent]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
@@ -86,12 +95,13 @@ pub fn detect_suspicious_processes(events: &[TelemetryEvent]) -> Vec<String> {
     {
         if let Some(ref name) = event.process_name {
             let lower = name.to_lowercase();
-            for &tool in SUSPICIOUS_BINARIES {
-                if lower.contains(tool) && !found.contains(&lower) {
-                    debug!("suspicious process: {}", name);
-                    found.push(lower.clone());
-                    break;
-                }
+            let tokens = name_tokens(&lower);
+            let is_tool = SUSPICIOUS_BINARIES
+                .iter()
+                .any(|tool| tokens.iter().any(|t| t == tool));
+            if is_tool && !found.contains(&lower) {
+                debug!("suspicious process: {}", name);
+                found.push(lower);
             }
         }
     }
@@ -210,6 +220,18 @@ mod tests {
         let mut e = make_event(EventType::ProcessExecution, Severity::High);
         e.process_name = Some("nmap".into());
         assert_eq!(detect_suspicious_processes(&[e]), vec!["nmap"]);
+    }
+
+    #[test]
+    fn matches_tools_by_token_not_substring() {
+        let mut launchd = make_event(EventType::ProcessExecution, Severity::Info);
+        launchd.process_name = Some("com.apple.xpc.launchd".into());
+        let mut hashcat = make_event(EventType::ProcessExecution, Severity::High);
+        hashcat.process_name = Some("hashcat.exe".into());
+        assert_eq!(
+            detect_suspicious_processes(&[launchd, hashcat]),
+            vec!["hashcat.exe"]
+        );
     }
 
     #[test]

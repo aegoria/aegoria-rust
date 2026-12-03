@@ -16,9 +16,10 @@ Cargo.lock
 .env.*
 *.local
 
-# logs
+# logs (the synthetic dataset is tracked on purpose)
 *.log
 logs/
+!testdata/**/*.log
 
 # temps
 tmp/

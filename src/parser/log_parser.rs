@@ -7,7 +7,7 @@ use crate::utils::time::parse_syslog_timestamp;
 use super::Parser;
 
 // generic syslog parser
-// format: "Mon DD HH:MM:SS hostname process[pid]: message"
+// format: "mon dd hh:mm:ss hostname process[pid]: message"
 pub struct LogParser {
     pub device_id: String,
 }
@@ -24,10 +24,13 @@ impl Parser for LogParser {
             bail!("line too short for syslog");
         }
 
-        let timestamp_str = &raw_line[..15];
+        // checked slicing: a multibyte char at the boundary would panic with [..15]
+        let (Some(timestamp_str), Some(remainder)) = (raw_line.get(..15), raw_line.get(16..))
+        else {
+            bail!("syslog line is not ascii-aligned");
+        };
         let timestamp = parse_syslog_timestamp(timestamp_str).context("bad syslog timestamp")?;
 
-        let remainder = &raw_line[16..];
         let mut parts = remainder.splitn(2, ' ');
         let hostname = parts.next().unwrap_or("unknown").to_string();
         let rest = parts.next().unwrap_or("");
@@ -184,6 +187,12 @@ mod tests {
     #[test]
     fn rejects_short_line() {
         assert!(parser().parse("too short").is_err());
+    }
+
+    #[test]
+    fn rejects_multibyte_boundary_without_panic() {
+        // byte 14..16 is one char, so a plain [..15] slice would panic here
+        assert!(parser().parse("Mar 10 10:00:0\u{e9} host cron[1]: x").is_err());
     }
 
     #[test]

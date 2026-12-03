@@ -11,6 +11,9 @@ pub struct TimelineEvent {
     pub severity: Severity,
     pub source_ip: Option<String>,
     pub username: Option<String>,
+    // lets downstream services attribute events to a device
+    #[serde(default)]
+    pub hostname: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +34,7 @@ impl AttackTimeline {
                 severity: e.severity.clone(),
                 source_ip: e.source_ip.clone(),
                 username: e.username.clone(),
+                hostname: Some(e.hostname.clone()),
             })
             .collect();
 
