@@ -40,7 +40,3 @@ testdata/generated/
 # misc
 node_modules/
 coverage/
-
-# backups and quality checks
-.claude/
-CLAUDE.md

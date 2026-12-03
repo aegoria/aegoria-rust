@@ -244,7 +244,11 @@ mod tests {
     #[test]
     fn rejects_multibyte_boundary_without_panic() {
         // byte 14..16 is one char, so a plain [..15] slice would panic here
-        assert!(parser().parse("Mar 10 10:00:0\u{e9} host sshd[1]: x").is_err());
+        assert!(
+            parser()
+                .parse("Mar 10 10:00:0\u{e9} host sshd[1]: x")
+                .is_err()
+        );
     }
 
     #[test]
