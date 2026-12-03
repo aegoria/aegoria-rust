@@ -1,183 +1,115 @@
-<div align="center">
-
 # aegoria-rust
 
-**the telemetry engine of [aegoria](https://github.com/aegoria)**
+the log analysis engine for [aegoria](https://github.com/aegoria). it reads syslog and auth logs, turns each line into a structured event, looks for patterns across those events, and writes a json report with a risk score, an attack timeline and some recommendations.
 
-raw system logs in, a structured, scored security report out.
+it can run as a small http api or as a one off command line tool.
 
-![rust](https://img.shields.io/badge/rust-2024%20edition-141412?style=flat-square&labelColor=0b0b0a)
-![axum](https://img.shields.io/badge/api-axum%20%2F%20tokio-141412?style=flat-square&labelColor=0b0b0a)
-![speed](https://img.shields.io/badge/10k%20events-~3%20ms-e0623a?style=flat-square&labelColor=0b0b0a)
-![port](https://img.shields.io/badge/port-3000-141412?style=flat-square&labelColor=0b0b0a)
+## what it looks for
 
-</div>
+- repeated failed logins from the same source (brute force, password spraying)
+- privilege escalation, such as sudo to root or special privilege logons
+- known offensive tools showing up in process names (`nmap`, `hydra`, `hashcat`, `nc` and a few others)
+- unusual network behaviour
+- combinations of the above, for example failed logins followed by an escalation for the same user
 
----
+source addresses are checked against a small built in reputation list. the risk score is a weighted sum of what was found, capped at 100.
 
-## what it does
+## getting started
 
-instead of digging through thousands of log lines by hand, the engine collects them, turns each line into a typed event, looks for attack patterns across events and writes one report that says what happened, how risky it is and what to do next.
-
-```mermaid
-flowchart LR
-    a[(syslog<br/>auth.log)] --> b[collector] --> c[parser] --> d[telemetry<br/>events]
-    d --> e[threat intel] --> f[behavior<br/>engine] --> g[correlation] --> h[risk score]
-    h --> i[report builder]
-    i --> j{{api :3000}}
-    i --> k{{cli / json}}
-```
-
-| stage | what happens |
-| :-- | :-- |
-| **collect** | reads syslog and auth logs, live or from a directory |
-| **parse** | normalizes every line into one `TelemetryEvent` shape, never panics on odd input |
-| **enrich** | tags known bad source addresses |
-| **detect** | failed login bursts, privilege escalation, offensive tools (`nmap`, `hydra`, `hashcat`...), abnormal network use |
-| **correlate** | links events into stories, like failed logins followed by an escalation for the same user |
-| **score** | weighted 0 to 100 risk score with a level from low to critical |
-| **report** | timeline, threats, event mix, top sources and recommendations as json |
-
----
-
-## quick start
+you need a recent stable rust toolchain (the crate uses the 2024 edition).
 
 ```bash
 git clone https://github.com/aegoria/aegoria-rust.git
 cd aegoria-rust
 cargo build
-cargo run            # api on http://127.0.0.1:3000
-cargo run -- demo    # one shot report over the bundled dataset, json on stdout
-cargo run -- ./logs  # one shot report over any directory of log files
 ```
 
-in cli mode the banner, progress and logs go to stderr and stdout carries only the report json, so it pipes cleanly:
+start the api:
 
 ```bash
-cargo run -q -- demo > report.json
+cargo run
 ```
 
----
+or produce a report from the sample logs without starting a server:
+
+```bash
+cargo run -- demo > report.json
+```
+
+you can also point it at any folder of log files with `cargo run -- path/to/logs`. in these command line modes, progress and log messages go to stderr, so stdout only contains the report.
 
 ## api
 
-| method | path | returns |
-| :-: | :-- | :-- |
-| `get` | `/health` | status, service name, version, runtime |
-| `get` | `/docs` | this table as json |
-| `post` | `/scan` | runs the full pipeline over the configured logs |
-| `get` | `/report` | the latest security report |
-| `get` | `/timeline` | the latest attack timeline |
-| `post` | `/stream/start` | starts tailing the logs in real time |
-| `post` | `/stream/stop` | stops tailing |
+the server listens on `127.0.0.1:3000` by default.
+
+| method | path | description |
+| :-- | :-- | :-- |
+| get | `/health` | basic service info |
+| get | `/docs` | list of endpoints |
+| post | `/scan` | read the configured logs and build a new report |
+| get | `/report` | the most recent report |
+| get | `/timeline` | the timeline from the most recent report |
+| post | `/stream/start` | start following the logs as they grow |
+| post | `/stream/stop` | stop following |
 
 ```bash
-curl -s -X POST http://127.0.0.1:3000/scan
-curl -s http://127.0.0.1:3000/report | jq '.risk_score, .risk_level'
+curl -X POST http://127.0.0.1:3000/scan
+curl http://127.0.0.1:3000/report
 ```
-
----
 
 ## configuration
 
-every setting has a default; override any of them with an environment variable.
+everything has a default, and each setting can be changed with an environment variable:
 
-| variable | default | meaning |
-| :-- | :-- | :-- |
-| `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` | system log to read |
-| `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` | auth log to read |
-| `AEGORIA_HOST` | `127.0.0.1` | bind address. loopback on purpose: the engine reads local logs |
-| `AEGORIA_PORT` | `3000` | api port |
-| `AEGORIA_MAX_SCAN_LINES` | `1000` | most lines read per file in one scan |
+| variable | default |
+| :-- | :-- |
+| `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` |
+| `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` |
+| `AEGORIA_HOST` | `127.0.0.1` |
+| `AEGORIA_PORT` | `3000` |
+| `AEGORIA_MAX_SCAN_LINES` | `1000` |
 
----
+the host defaults to loopback because the engine reads local system logs. only change it if you know who can reach the port.
 
-## the report
+## sample data
 
-<details>
-<summary>shape of <code>/report</code> and <code>demo</code> output</summary>
-
-```json
-{
-  "timestamp": "2026-12-03T18:31:57Z",
-  "system_health": { "...": "..." },
-  "risk_score": 100,
-  "risk_level": "critical",
-  "events_processed": 717,
-  "detected_threats": {
-    "failed_login_bursts": 3,
-    "privilege_escalations": 4,
-    "suspicious_processes": ["hashcat.exe", "hydra", "nmap"],
-    "network_anomalies": []
-  },
-  "attack_timeline": { "events": [{ "timestamp": "...", "event_type": "authentication", "severity": "high", "hostname": "web-prod-01" }] },
-  "correlation_findings": ["possible account compromise: failed logins then escalation by jdoe"],
-  "event_distribution": { "authentication": 250 },
-  "threat_tags_summary": ["brute_force", "privilege_escalation"],
-  "recommendations": ["3 login burst(s) detected. consider ip-based rate limiting or firewall rules."],
-  "pipeline_metrics": { "events_per_second": 210000, "pipeline_latency_ms": 3 }
-}
-```
-
-</details>
-
----
-
-## synthetic dataset
-
-`testdata/` holds a deterministic dataset in the formats the parsers read, so the demo and the dataset tests need no live logs.
-
-| folder | files | lines | contains |
-| :-- | :-- | --: | :-- |
-| `linux/` | `auth.log`, `syslog` | 324 | ssh brute force, sudo escalation, recon tools |
-| `macos/` | `secure.log`, `system.log` | 200 | login bursts, admin escalation, normal operations |
-| `windows/` | `security.log`, `system.log` | 193 | password spraying, privilege logons, offensive tooling |
-
-regenerate it with `python scripts/generate_testdata.py` (fixed seed, same output every time).
-
----
-
-## develop
+`testdata/` contains generated logs for linux, macos and windows, around 700 lines in total, with a few attack scenarios mixed into normal activity. the demo command and the dataset tests both use it. to regenerate it:
 
 ```bash
-cargo test                                   # unit, pipeline and dataset tests
-cargo test --test dataset_pipeline_test      # dataset tests only
-cargo clippy --all-targets --all-features -- -D warnings
-cargo fmt
-cargo bench                                  # criterion benchmarks
+python scripts/generate_testdata.py
 ```
 
-| benchmark | time |
-| :-- | --: |
-| full pipeline, 10k events | ~3 ms |
-| analysis only | ~0.28 ms |
-| threat enrichment | ~1.6 ms |
+the generator uses a fixed seed, so the output is the same every time.
 
----
+## tests and benchmarks
 
-## layout
+```bash
+cargo test
+cargo clippy --all-targets --all-features -- -D warnings
+cargo bench
+```
+
+on our machines the full pipeline handles 10,000 events in about 3 ms. treat that as a rough number, it depends heavily on the hardware.
+
+## project layout
 
 ```
 src/
-  core/          telemetry event, log source and risk types
-  collector/     syslog and auth log readers
-  parser/        line parsers
-  analyzer/      behavior engine, anomaly patterns, correlation, timeline
-  threat_intel/  ip reputation and enrichment
-  risk/          scoring engine
-  reports/       report builder and recommendations
-  streaming/     live log tailing
-  api/           axum routes and server
-  utils/         config and time helpers
-  cli.rs         demo and directory scan commands
-tests/           pipeline and dataset tests
-benches/         criterion benchmarks
-testdata/        synthetic logs
-scripts/         dataset generator
+  collector/     reads the log files
+  parser/        turns lines into events
+  analyzer/      pattern detection, correlation, timeline
+  threat_intel/  ip reputation
+  risk/          scoring
+  reports/       report and recommendations
+  streaming/     following logs live
+  api/           http routes
+  cli.rs         demo and folder scan commands
+tests/           integration tests
+benches/         benchmarks
+testdata/        sample logs
+scripts/         sample log generator
 ```
 
----
+## limitations
 
-## where it fits
-
-the [ai-model](https://github.com/aegoria/ai-model) orchestrator calls `/scan` and `/report`, or runs `aegoria-rust demo` directly when the api is not up, then sends the report on for ai analysis and into the [dashboard](https://github.com/aegoria/aegoria-monitoring-dashboard).
+the parsers only understand the log formats in `testdata/`. real systems vary a lot, so expect some lines to be skipped. the reputation list is static, and the engine has not been tested against large, long running log files.
