@@ -74,6 +74,16 @@ const SUDO_DENIED: Rule = Rule {
     recommendation: "ask the user what they were trying to do, and review the sudo policy for the host",
 };
 
+const SERVICE_SWITCH: Rule = Rule {
+    name: "service_account_switch",
+    severity: Severity::High,
+    tactic: "privilege escalation",
+    technique: "T1078.003",
+    recommendation: "look for a web shell: a web server has no reason to become another user",
+};
+// accounts web servers run as. nobody logs in with them
+const WEB_ACCOUNTS: &[&str] = &["www-data", "apache", "nginx", "httpd", "tomcat", "nobody"];
+
 pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
     let attacks = find_attacks(events);
     let mut findings: Vec<Finding> = attacks.iter().map(|a| a.finding.clone()).collect();
@@ -83,6 +93,7 @@ pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
     findings.extend(logins);
     findings.extend(escalations(events, &attacks, &suspicious));
     findings.extend(denied_sudo(events));
+    findings.extend(service_switches(events));
     findings
 }
 
@@ -331,6 +342,36 @@ fn escalations(
         .collect()
 }
 
+fn service_switches(events: &[&TelemetryEvent]) -> Vec<Finding> {
+    let mut by_account: BTreeMap<(&str, &str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
+    for &event in events.iter().filter(|e| {
+        e.event_type == EventType::PrivilegeEscalation
+            && e.outcome == Some(Outcome::Success)
+            && e.process_name.as_deref() == Some("su")
+    }) {
+        let (Some(user), Some(target)) =
+            (event.username.as_deref(), event.privilege_level.as_deref())
+        else {
+            continue;
+        };
+        if WEB_ACCOUNTS.contains(&user) {
+            by_account.entry((&event.hostname, user, target)).or_default().push(event);
+        }
+    }
+    by_account
+        .into_iter()
+        .map(|((host, user, target), evidence)| {
+            SERVICE_SWITCH.finding(
+                &[host, user, target],
+                format!("{user} became {target} on {host}"),
+                format!("the web server account {user} switched to {target} with su"),
+                None,
+                &evidence,
+            )
+        })
+        .collect()
+}
+
 fn denied_sudo(events: &[&TelemetryEvent]) -> Vec<Finding> {
     let mut by_account: BTreeMap<(&str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
     for &event in events.iter().filter(|e| {
@@ -452,6 +493,20 @@ mod tests {
         ];
         lines.extend(burst("9.9.9.9"));
         assert_eq!(rules(&lines), ["brute_force"]);
+    }
+
+    #[test]
+    fn a_web_server_becoming_a_user_is_suspicious() {
+        for line in [
+            "Mar 10 10:00:00 web su[7]: Successful su for alice by www-data",
+            "Mar 10 10:00:00 web su[7]: (to alice) www-data on pts/1",
+        ] {
+            assert_eq!(rules(&[line.into()]), ["service_account_switch"], "{line}");
+        }
+        assert!(
+            rules(&["Mar 10 10:00:00 web su[7]: Successful su for root by alice".into()])
+                .is_empty()
+        );
     }
 
     #[test]

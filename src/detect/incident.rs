@@ -34,7 +34,15 @@ pub struct Incident {
     pub recommendations: Vec<String>,
 }
 
+// guessing from outside, with nothing that shows it worked
+fn is_attempt(f: &Finding) -> bool {
+    ["brute_force", "password_spraying", "slow_brute_force", "account_enumeration"]
+        .contains(&f.rule.as_str())
+}
+
 // two findings are related when they overlap in time and share a source address or a host.
+// a host on the internet is always being guessed at by strangers who have nothing to do with each
+// other, so for mere attempts the host is not enough.
 // users are left out on purpose: "root" exists everywhere and would merge unrelated hosts
 fn related(a: &Finding, b: &Finding) -> bool {
     let (early, late) = if a.first_seen <= b.first_seen { (a, b) } else { (b, a) };
@@ -42,7 +50,7 @@ fn related(a: &Finding, b: &Finding) -> bool {
         return false;
     }
     (a.source_ip.is_some() && a.source_ip == b.source_ip)
-        || a.hosts.iter().any(|h| b.hosts.contains(h))
+        || (!is_attempt(a) && !is_attempt(b) && a.hosts.iter().any(|h| b.hosts.contains(h)))
 }
 
 pub fn group(findings: &[Finding]) -> Vec<Incident> {
@@ -204,6 +212,14 @@ mod tests {
         let found = incidents(&lines);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].hosts, ["db", "web"]);
+    }
+
+    #[test]
+    fn strangers_guessing_at_the_same_time_stay_apart() {
+        let mut lines = burst("web", 10, "9.9.9.9");
+        lines.extend(burst("web", 10, "7.7.7.7"));
+        lines.push("Mar 10 10:20:00 web nmap[9]: Starting Nmap scan".into());
+        assert_eq!(incidents(&lines).len(), 3);
     }
 
     #[test]

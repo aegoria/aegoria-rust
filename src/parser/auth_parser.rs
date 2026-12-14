@@ -117,6 +117,20 @@ fn classify(process: &str, message: &str) -> Option<AuthInfo> {
         });
     }
 
+    // su on older debian and ubuntu: "Successful su for alice by www-data"
+    if process == "su"
+        && let Some((target, by)) =
+            message.strip_prefix("Successful su for ").and_then(|m| m.split_once(" by "))
+    {
+        return Some(AuthInfo {
+            outcome: Some(Outcome::Success),
+            username: first_word(by),
+            privilege_level: Some(target.to_string()),
+            technique: Some("T1548"),
+            ..AuthInfo::new(EventType::PrivilegeEscalation, Severity::Medium)
+        });
+    }
+
     // pam failures from anything but sshd, which logs its own line for the same attempt
     if lower.contains("authentication failure") && process != "sshd" {
         return Some(AuthInfo {

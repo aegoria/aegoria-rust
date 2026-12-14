@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+use chrono::{Datelike, Duration};
 use uuid::Uuid;
 
 use crate::analyzer::Analyzer;
@@ -58,7 +59,30 @@ pub fn parse_lines<'a>(
     device_id: &str,
 ) -> Vec<TelemetryEvent> {
     let mut parser = LineParser::new(device_id);
-    lines.filter_map(|line| parser.parse(line)).collect()
+    let mut events: Vec<_> = lines.filter_map(|line| parser.parse(line)).collect();
+    settle_years(&mut events);
+    events
+}
+
+// classic syslog lines carry no year, so each is placed in the past year on its own. in an old log
+// that tears the file apart: read on dec 14, dec 12 is this year and dec 15 the last. lines are
+// written in order, so none can be a year ahead of the one after it
+fn settle_years(events: &mut [TelemetryEvent]) {
+    for i in (1..events.len()).rev() {
+        let next = events[i].timestamp;
+        let event = &mut events[i - 1];
+        let line =
+            event.raw_log.trim_start_matches(|c: char| "<>".contains(c) || c.is_ascii_digit());
+        let has_year = event.raw_log.len() > line.len() && !event.raw_log.starts_with('<')
+            || line.starts_with(' ');
+        // half a year, so that a clock set back a little does not count
+        while !has_year && event.timestamp - next > Duration::days(180) {
+            let Some(earlier) = event.timestamp.with_year(event.timestamp.year() - 1) else {
+                break;
+            };
+            event.timestamp = earlier;
+        }
+    }
 }
 
 // many systems write auth lines to both syslog and auth.log. the same line has the same id in each,
@@ -103,6 +127,21 @@ mod tests {
         assert_ne!(a[0].id, a[1].id);
         assert_eq!(a[0].id, b[0].id);
         assert_eq!(a[1].id, b[1].id);
+    }
+
+    #[test]
+    fn an_old_log_stays_in_one_piece() {
+        let day = |days: i64| {
+            let t = chrono::Utc::now() + Duration::days(days);
+            format!(
+                "{} web sshd[5]: Failed password for root from 9.9.9.9 port 22 ssh2",
+                t.format("%b %e 10:00:00")
+            )
+        };
+        // the second line can only be from last year, so the first one is too
+        let lines = [day(-3), day(5)];
+        let events = parse_lines(lines.iter().map(String::as_str), "t");
+        assert_eq!((events[1].timestamp - events[0].timestamp).num_days(), 8);
     }
 
     #[test]

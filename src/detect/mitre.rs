@@ -25,6 +25,7 @@ const TECHNIQUES: &[(&str, &str)] = &[
     ("T1070.002", "clear linux or mac system logs"),
     ("T1070.003", "clear command history"),
     ("T1078", "valid accounts"),
+    ("T1078.003", "local accounts"),
     ("T1098", "account manipulation"),
     ("T1098.004", "ssh authorized keys"),
     ("T1105", "ingress tool transfer"),
