@@ -13,6 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 COPY --from=build /src/target/release/aegoria-rust /usr/local/bin/
 WORKDIR /app
 COPY testdata ./testdata
+# a private checkout has folders only its owner can open, and COPY keeps that
+RUN chmod -R a+rX /app
 USER aegoria
 # inside a container loopback is unreachable from outside, publish the port on 127.0.0.1 instead
 ENV AEGORIA_HOST=0.0.0.0
