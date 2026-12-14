@@ -17,8 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "testdata"
 rng = random.Random(1337)
 
-# addresses listed in src/threat_intel/ip_reputation.rs, so enrichment fires
-BAD = ["45.33.32.156", "185.220.101.1", "203.0.113.42", "45.155.205.233", "23.129.64.130"]
+# documentation ranges (rfc 5737). they belong to nobody and the engine lists them by default
+BAD = ["203.0.113.66", "198.51.100.23", "203.0.113.42", "192.0.2.100", "198.51.100.77"]
 LAN = [f"10.0.{a}.{b}" for a in (4, 8, 12) for b in (11, 23, 37, 54, 76)]
 
 

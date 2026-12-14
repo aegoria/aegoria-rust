@@ -1,12 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::analyzer::AnalysisResult;
 use crate::analyzer::timeline::AttackTimeline;
 use crate::core::risk_score::{RiskLevel, RiskScore};
 use crate::core::telemetry_event::TelemetryEvent;
+use crate::detect::finding::Finding;
+use crate::detect::incident::Incident;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -16,9 +19,30 @@ pub enum SystemHealth {
     Critical,
 }
 
+// where a report came from
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportMode {
+    #[default]
+    Scan,
+    Stream,
+}
+
+// bumped when a field changes meaning. new fields alone do not count
+pub const SCHEMA_VERSION: u32 = 2;
+
 // security assessment report
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityReport {
+    #[serde(default)]
+    pub schema_version: u32,
+    // a stream keeps updating one report: the id stays, the revision goes up
+    #[serde(default)]
+    pub report_id: Uuid,
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub mode: ReportMode,
     pub timestamp: DateTime<Utc>,
     pub system_health: SystemHealth,
     pub events_processed: usize,
@@ -30,6 +54,10 @@ pub struct SecurityReport {
     pub detected_threats: DetectedThreats,
     pub correlation_findings: Vec<String>,
     pub recommendations: Vec<String>,
+    #[serde(default)]
+    pub incidents: Vec<Incident>,
+    #[serde(default)]
+    pub findings: Vec<Finding>,
     pub attack_timeline: AttackTimeline,
 }
 
@@ -72,13 +100,14 @@ impl SecurityReport {
             RiskLevel::High | RiskLevel::Critical => SystemHealth::Critical,
         };
 
-        let attack_timeline = AttackTimeline::build(events);
+        let evidence: HashSet<Uuid> =
+            analysis.findings.iter().flat_map(|f| f.event_ids.iter().copied()).collect();
+        let attack_timeline = AttackTimeline::with_evidence(events, &evidence);
 
         // compute event type distribution
         let mut event_distribution: HashMap<String, usize> = HashMap::new();
         for event in events {
-            let key = format!("{:?}", event.event_type).to_lowercase();
-            *event_distribution.entry(key).or_default() += 1;
+            *event_distribution.entry(event.event_type.label().into()).or_default() += 1;
         }
 
         // aggregate unique threat tags
@@ -98,15 +127,16 @@ impl SecurityReport {
         };
 
         Self {
+            schema_version: SCHEMA_VERSION,
+            report_id: Uuid::new_v4(),
+            revision: 0,
+            mode: ReportMode::Scan,
             timestamp: Utc::now(),
             system_health,
             events_processed: events.len(),
             risk_score: risk.total_score,
-            risk_level: risk.level.clone(),
-            pipeline_metrics: PipelineMetrics {
-                events_per_second: eps,
-                pipeline_latency_ms,
-            },
+            risk_level: risk.level,
+            pipeline_metrics: PipelineMetrics { events_per_second: eps, pipeline_latency_ms },
             event_distribution,
             threat_tags_summary,
             detected_threats: DetectedThreats {
@@ -117,6 +147,8 @@ impl SecurityReport {
             },
             correlation_findings: analysis.correlation_findings.clone(),
             recommendations,
+            incidents: analysis.incidents.clone(),
+            findings: analysis.findings.clone(),
             attack_timeline,
         }
     }

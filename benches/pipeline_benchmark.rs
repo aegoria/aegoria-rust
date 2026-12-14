@@ -1,103 +1,53 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+// measures real work: log lines in, finished report out
 
-use aegoria_rust::analyzer::Analyzer;
-use aegoria_rust::analyzer::behavior_engine::BehaviorEngine;
-use aegoria_rust::core::log_source::LogSource;
-use aegoria_rust::core::telemetry_event::{EventType, Severity, TelemetryEvent};
-use aegoria_rust::reports::recommendation_engine::RecommendationEngine;
-use aegoria_rust::reports::report_builder::SecurityReport;
-use aegoria_rust::risk::scoring_engine::ScoringEngine;
+use std::hint::black_box;
+use std::time::Instant;
+
+use aegoria_rust::engine;
 use aegoria_rust::threat_intel::intel_engine::IntelEngine;
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 
-use chrono::Utc;
-
-// generate n synthetic events for benchmarking
-fn generate_events(n: usize) -> Vec<TelemetryEvent> {
-    let event_types = [
-        (EventType::Authentication, Severity::High),
-        (EventType::Authentication, Severity::Low),
-        (EventType::ProcessExecution, Severity::Medium),
-        (EventType::NetworkConnection, Severity::Info),
-        (EventType::PrivilegeEscalation, Severity::High),
-        (EventType::FileAccess, Severity::Low),
-        (EventType::SystemEvent, Severity::Info),
-    ];
-
-    let ips = [
-        "10.0.0.1",
-        "192.168.1.50",
-        "45.33.32.156",
-        "172.16.0.10",
-        "203.0.113.42",
-    ];
-
-    let processes = [
-        "sshd", "nginx", "nmap", "cron", "systemd", "bash", "python3",
-    ];
-
-    (0..n)
+// mostly routine traffic with failures from many sources, the shape of an internet facing host
+fn log_lines(count: usize) -> Vec<String> {
+    (0..count)
         .map(|i| {
-            let (et, sev) = event_types[i % event_types.len()].clone();
-            let mut e = TelemetryEvent::new(
-                "bench-device".into(),
-                "bench-host".into(),
-                Utc::now(),
-                et,
-                LogSource::Syslog,
-                sev,
-                "benchmark raw log line".into(),
-            );
-            e.source_ip = Some(ips[i % ips.len()].into());
-            e.process_name = Some(processes[i % processes.len()].into());
-            e.username = Some("testuser".into());
-            e.network_port = Some(443 + (i % 10) as u16);
-            e
+            let stamp = format!("Mar 10 {:02}:{:02}:{:02}", i / 3600 % 24, i / 60 % 60, i % 60);
+            match i % 10 {
+                0..3 => format!(
+                    "{stamp} web-{} sshd[{i}]: Failed password for root from 198.18.{}.{} port 4000 ssh2",
+                    i % 4,
+                    i / 2000 % 250,
+                    i % 7
+                ),
+                3 => format!("{stamp} web-{} sudo: deploy : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id", i % 4),
+                4..6 => format!("{stamp} web-{} sshd[{i}]: Accepted publickey for deploy from 10.0.0.{} port 4000 ssh2", i % 4, i % 200),
+                _ => format!("{stamp} web-{} systemd[1]: Started Session {i} of user deploy.", i % 4),
+            }
         })
         .collect()
 }
 
-fn bench_full_pipeline(c: &mut Criterion) {
-    let events = generate_events(10_000);
-    let intel = IntelEngine::default();
-
-    c.bench_function("pipeline_10k_events", |b| {
-        b.iter(|| {
-            let mut events = events.clone();
-            intel.enrich_batch(&mut events);
-            let analysis = BehaviorEngine.analyze(black_box(&events));
-            let risk = ScoringEngine.score(&analysis);
-            let recs = RecommendationEngine.generate(&analysis);
-            let _report = SecurityReport::build(&risk, &analysis, &events, recs);
-        })
-    });
+fn bench_pipeline(c: &mut Criterion) {
+    let intel = IntelEngine::new();
+    let mut group = c.benchmark_group("pipeline");
+    group.sample_size(20);
+    for count in [1_000, 10_000, 100_000] {
+        let lines = log_lines(count);
+        group.throughput(Throughput::Elements(count as u64));
+        group.bench_function(format!("parse {count} lines"), |b| {
+            b.iter(|| engine::parse_lines(black_box(&lines).iter().map(String::as_str), "bench"))
+        });
+        let events = engine::parse_lines(lines.iter().map(String::as_str), "bench");
+        group.bench_function(format!("analyze {count} events"), |b| {
+            b.iter_batched(
+                || events.clone(),
+                |mut events| engine::analyze(&mut events, &intel, Instant::now()),
+                BatchSize::LargeInput,
+            )
+        });
+    }
+    group.finish();
 }
 
-fn bench_analysis_only(c: &mut Criterion) {
-    let events = generate_events(10_000);
-
-    c.bench_function("analysis_10k_events", |b| {
-        b.iter(|| {
-            BehaviorEngine.analyze(black_box(&events));
-        })
-    });
-}
-
-fn bench_threat_enrichment(c: &mut Criterion) {
-    let events = generate_events(10_000);
-    let intel = IntelEngine::default();
-
-    c.bench_function("enrichment_10k_events", |b| {
-        b.iter(|| {
-            let mut events = events.clone();
-            intel.enrich_batch(black_box(&mut events));
-        })
-    });
-}
-
-criterion_group!(
-    benches,
-    bench_full_pipeline,
-    bench_analysis_only,
-    bench_threat_enrichment
-);
+criterion_group!(benches, bench_pipeline);
 criterion_main!(benches);

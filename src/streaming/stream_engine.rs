@@ -1,179 +1,189 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tokio::time::{Duration, timeout_at};
+use tracing::info;
+use uuid::Uuid;
 
-use crate::analyzer::Analyzer;
-use crate::analyzer::behavior_engine::BehaviorEngine;
-use crate::core::telemetry_event::TelemetryEvent;
-use crate::parser::Parser;
-use crate::parser::auth_parser::AuthParser;
-use crate::parser::log_parser::LogParser;
-use crate::reports::recommendation_engine::RecommendationEngine;
-use crate::reports::report_builder::SecurityReport;
-use crate::risk::scoring_engine::ScoringEngine;
+use crate::api::server::ReportStore;
+use crate::core::telemetry_event::{Severity, TelemetryEvent};
+use crate::engine::{self, LineParser};
+use crate::reports::report_builder::{ReportMode, SecurityReport};
 use crate::threat_intel::intel_engine::IntelEngine;
 
 use super::log_watcher;
 
-// shared streaming state
-pub struct StreamState {
-    pub running: Arc<RwLock<bool>>,
-    handles: Vec<JoinHandle<()>>,
-    processor: Option<JoinHandle<()>>,
-}
+const BATCH_SIZE: usize = 500;
+const BATCH_TIMEOUT: Duration = Duration::from_millis(1000);
+// routine events only matter for context, anything louder is kept as long as possible so that a
+// slow attack stays visible from its first step
+const MAX_QUIET: usize = 5_000;
+const MAX_LOUD: usize = 20_000;
 
-impl Default for StreamState {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct StreamState {
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl StreamState {
     pub fn new() -> Self {
-        Self {
-            running: Arc::new(RwLock::new(false)),
-            handles: Vec::new(),
-            processor: None,
-        }
+        Self::default()
     }
 
-    // start streaming from syslog and auth log
-    pub async fn start(
+    pub fn is_running(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    // false when a stream was already running
+    pub fn start(
         &mut self,
-        syslog_path: &Path,
-        authlog_path: &Path,
-        report: Arc<RwLock<Option<SecurityReport>>>,
-    ) {
-        {
-            let mut running = self.running.write().await;
-            if *running {
-                info!("stream already running");
-                return;
-            }
-            *running = true;
+        paths: &[&Path],
+        intel: Arc<IntelEngine>,
+        reports: ReportStore,
+    ) -> bool {
+        if self.is_running() {
+            return false;
         }
-
         let (tx, rx) = mpsc::channel::<String>(4096);
-
-        // spawn watchers for each log source
-        if syslog_path.exists() {
-            self.handles
-                .push(log_watcher::spawn_watcher(syslog_path, tx.clone()));
-        } else {
-            warn!("syslog not found, skipping: {}", syslog_path.display());
+        for path in paths {
+            self.tasks.push(log_watcher::spawn_watcher(path, tx.clone()));
         }
-
-        if authlog_path.exists() {
-            self.handles
-                .push(log_watcher::spawn_watcher(authlog_path, tx.clone()));
-        } else {
-            warn!("auth log not found, skipping: {}", authlog_path.display());
-        }
-
-        // drop extra tx so channel closes when watchers stop
-        drop(tx);
-
-        // spawn processing loop
-        let running = self.running.clone();
-        self.processor = Some(tokio::spawn(async move {
-            process_stream(rx, report, running).await;
-        }));
-
+        self.tasks.push(tokio::spawn(process_stream(rx, intel, reports)));
         info!("streaming started");
+        true
     }
 
-    pub async fn stop(&mut self) {
-        let mut running = self.running.write().await;
-        *running = false;
-        drop(running);
-
-        for h in self.handles.drain(..) {
-            h.abort();
-        }
-        if let Some(p) = self.processor.take() {
-            p.abort();
+    pub fn stop(&mut self) {
+        for task in self.tasks.drain(..) {
+            task.abort();
         }
         info!("streaming stopped");
     }
 }
 
-const BATCH_SIZE: usize = 50;
-const BATCH_TIMEOUT_MS: u64 = 2000;
+// everything seen in this session, up to the limits above. each batch re-analyzes the whole window,
+// so an attack spread over many batches is still seen as one
+pub struct Window {
+    parser: LineParser,
+    events: Vec<TelemetryEvent>,
+    report_id: Uuid,
+    revision: u64,
+}
 
-// process incoming lines in batches
+impl Default for Window {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Window {
+    pub fn new() -> Self {
+        Self {
+            parser: LineParser::new("aegoria-stream"),
+            events: Vec::new(),
+            report_id: Uuid::new_v4(),
+            revision: 0,
+        }
+    }
+
+    // none when no line could be parsed
+    pub fn update(&mut self, lines: &[String], intel: &IntelEngine) -> Option<SecurityReport> {
+        let started = Instant::now();
+        let before = self.events.len();
+        for line in lines {
+            self.events.extend(self.parser.parse(line));
+        }
+        if self.events.len() == before {
+            return None;
+        }
+        self.trim();
+        let mut report = engine::analyze(&mut self.events, intel, started);
+        self.revision += 1;
+        report.report_id = self.report_id;
+        report.revision = self.revision;
+        report.mode = ReportMode::Stream;
+        Some(report)
+    }
+
+    fn trim(&mut self) {
+        let quiet = self.events.iter().filter(|e| e.severity == Severity::Info).count();
+        let mut drop_quiet = quiet.saturating_sub(MAX_QUIET);
+        let mut drop_loud = (self.events.len() - quiet).saturating_sub(MAX_LOUD);
+        if drop_quiet == 0 && drop_loud == 0 {
+            return;
+        }
+        // oldest first
+        self.events.retain(|e| {
+            let left = if e.severity == Severity::Info { &mut drop_quiet } else { &mut drop_loud };
+            let keep = *left == 0;
+            *left = left.saturating_sub(1);
+            keep
+        });
+        let live: HashSet<Uuid> = self.events.iter().map(|e| e.id).collect();
+        self.parser.retain(&live);
+    }
+}
+
 async fn process_stream(
     mut rx: mpsc::Receiver<String>,
-    report: Arc<RwLock<Option<SecurityReport>>>,
-    running: Arc<RwLock<bool>>,
+    intel: Arc<IntelEngine>,
+    reports: ReportStore,
 ) {
-    let syslog_parser = LogParser::new("aegoria-stream".into());
-    let auth_parser = AuthParser::new("aegoria-stream".into());
-    let intel = IntelEngine::default();
-
-    let mut batch: Vec<TelemetryEvent> = Vec::with_capacity(BATCH_SIZE);
-
-    loop {
-        if !*running.read().await {
-            break;
-        }
-
-        let deadline = tokio::time::sleep(tokio::time::Duration::from_millis(BATCH_TIMEOUT_MS));
-        tokio::pin!(deadline);
-
-        // collect events until batch full or timeout
-        loop {
-            tokio::select! {
-                line = rx.recv() => {
-                    match line {
-                        Some(l) => {
-                            // try auth parser first, fall back to syslog
-                            let event = auth_parser.parse(&l)
-                                .or_else(|_| syslog_parser.parse(&l));
-                            if let Ok(mut e) = event {
-                                intel.enrich(&mut e);
-                                batch.push(e);
-                            }
-                            if batch.len() >= BATCH_SIZE {
-                                break;
-                            }
-                        }
-                        None => return, // channel closed
-                    }
-                }
-                _ = &mut deadline => {
-                    break;
-                }
+    let mut window = Window::new();
+    // sleeps until there is something to do, then gathers a short batch
+    while let Some(first) = rx.recv().await {
+        let mut batch = vec![first];
+        let deadline = tokio::time::Instant::now() + BATCH_TIMEOUT;
+        while batch.len() < BATCH_SIZE {
+            match timeout_at(deadline, rx.recv()).await {
+                Ok(Some(line)) => batch.push(line),
+                _ => break,
             }
         }
-
-        if batch.is_empty() {
-            continue;
+        if let Some(report) = window.update(&batch, &intel) {
+            info!("stream: {} new lines, risk {}", batch.len(), report.risk_score);
+            reports.publish(report);
         }
+    }
+}
 
-        let start = Instant::now();
-        let analysis = BehaviorEngine.analyze(&batch);
-        let risk = ScoringEngine.score(&analysis);
-        let recs = RecommendationEngine.generate(&analysis);
-        let latency = start.elapsed().as_millis();
-        let new_report =
-            SecurityReport::build_with_latency(&risk, &analysis, &batch, recs, latency);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        {
-            let mut stored = report.write().await;
-            *stored = Some(new_report);
-        }
+    fn fail(i: u32) -> String {
+        format!(
+            "Mar 10 10:00:0{i} web sshd[{i}]: Failed password for root from 9.9.9.9 port 1 ssh2"
+        )
+    }
 
-        info!(
-            "stream batch: {} events, score={}, duration_ms={}",
-            batch.len(),
-            risk.total_score,
-            latency
-        );
+    #[test]
+    fn an_attack_split_over_batches_is_one_incident() {
+        let intel = IntelEngine::new();
+        let mut window = Window::new();
+        let first = window.update(&[fail(0), fail(1), fail(2)], &intel).unwrap();
+        assert!(first.incidents.is_empty());
+        let second = window.update(&[fail(3), fail(4)], &intel).unwrap();
+        assert_eq!(second.incidents.len(), 1);
+        assert_eq!(second.report_id, first.report_id);
+        assert_eq!((first.revision, second.revision), (1, 2));
+        assert!(window.update(&["garbage".into()], &intel).is_none());
+    }
 
-        batch.clear();
+    #[test]
+    fn noise_cannot_push_out_an_attack() {
+        let intel = IntelEngine::new();
+        let mut window = Window::new();
+        window.update(&(0..6).map(fail).collect::<Vec<_>>(), &intel);
+        let noise: Vec<String> = (0..MAX_QUIET + 500)
+            .map(|i| format!("Mar 10 11:00:00 web cron[{i}]: job completed"))
+            .collect();
+        let report = window.update(&noise, &intel).unwrap();
+        assert_eq!(report.events_processed, MAX_QUIET + 6);
+        assert_eq!(report.incidents.len(), 1);
     }
 }

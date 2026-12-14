@@ -1,140 +1,131 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use tracing::info;
+use anyhow::{Context, bail};
 use walkdir::WalkDir;
 
-use aegoria_rust::analyzer::Analyzer;
-use aegoria_rust::analyzer::behavior_engine::BehaviorEngine;
-use aegoria_rust::core::telemetry_event::TelemetryEvent;
-use aegoria_rust::parser::Parser;
-use aegoria_rust::parser::auth_parser::AuthParser;
-use aegoria_rust::parser::log_parser::LogParser;
-use aegoria_rust::reports::recommendation_engine::RecommendationEngine;
+use aegoria_rust::collector::read_tail;
+use aegoria_rust::engine;
 use aegoria_rust::reports::report_builder::SecurityReport;
-use aegoria_rust::risk::scoring_engine::ScoringEngine;
 use aegoria_rust::threat_intel::intel_engine::IntelEngine;
+use aegoria_rust::utils::config::Config;
 
-const BANNER: &str = r#"
-     _    _____ ____ ___  ____  ___    _
-    / \  | ____/ ___/ _ \|  _ \|_ _|  / \
-   / _ \ |  _|| |  | | | | |_) || |  / _ \
-  / ___ \| |__| |__| |_| |  _ < | | / ___ \
- /_/   \_|_____\____\___/|_| \_|___/_/   \_\
+const HELP: &str = "\
+aegoria telemetry engine
 
- Observe. Detect. Protect.
-"#;
+usage:
+  aegoria-rust                     start the api
+  aegoria-rust demo [--summary]    analyze the bundled sample logs
+  aegoria-rust scan <path>... [--summary]
+                                   analyze log files, or every file in a folder
+  aegoria-rust --help | --version
 
-// check if first arg is a cli command or directory path
-pub fn try_run() -> anyhow::Result<Option<anyhow::Result<()>>> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
-        return Ok(None);
+the report is printed as json. --summary prints a readable overview instead.
+settings are read from AEGORIA_* environment variables, see the readme.";
+
+// true when a command ran and the api should not start
+pub fn run() -> anyhow::Result<bool> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let summary = args.iter().any(|a| a == "--summary");
+    args.retain(|a| a != "--summary");
+
+    let Some((command, rest)) = args.split_first() else {
+        if summary {
+            bail!("--summary needs a command\n\n{HELP}");
+        }
+        return Ok(false);
+    };
+    match command.as_str() {
+        "serve" if rest.is_empty() => return Ok(false),
+        "help" | "-h" | "--help" => println!("{HELP}"),
+        "-V" | "--version" => println!("aegoria-rust {}", env!("CARGO_PKG_VERSION")),
+        "demo" if rest.is_empty() => print_report(&[demo_logs()?], summary)?,
+        "scan" if !rest.is_empty() => {
+            print_report(&rest.iter().map(PathBuf::from).collect::<Vec<_>>(), summary)?
+        }
+        // a bare path keeps working as a shorthand for scan
+        path if rest.is_empty() && Path::new(path).exists() => {
+            print_report(&[path.into()], summary)?
+        }
+        other => bail!("unknown command or missing file: {other}\n\n{HELP}"),
     }
-
-    let cmd = &args[1];
-
-    // demo command: load built-in testdata
-    if cmd == "demo" {
-        return Ok(Some(run_demo()));
-    }
-
-    // directory path: scan it
-    let path = Path::new(cmd);
-    if path.is_dir() {
-        return Ok(Some(run_dataset(path)));
-    }
-
-    Ok(None)
+    Ok(true)
 }
 
-// banner and progress go to stderr so stdout stays pure json for the orchestrator
-fn run_demo() -> anyhow::Result<()> {
-    eprintln!("{}", BANNER);
-    eprintln!(" [demo] loading synthetic dataset from testdata/\n");
-
-    // prefer ./testdata, fall back to the crate root so the demo runs from any cwd
-    let local = Path::new("testdata").to_path_buf();
-    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
-    let testdata = if local.is_dir() { local } else { bundled };
-    if !testdata.is_dir() {
-        anyhow::bail!("testdata/ directory not found next to the binary or the crate root");
-    }
-
-    run_dataset(&testdata)
-}
-
-fn run_dataset(dir: &Path) -> anyhow::Result<()> {
-    let start = Instant::now();
-    info!("cli: scanning directory {}", dir.display());
-
-    let log_parser = LogParser::new("cli-scan".into());
-    let auth_parser = AuthParser::new("cli-scan".into());
-    let intel = IntelEngine::default();
-
-    let mut all_events: Vec<TelemetryEvent> = Vec::new();
-    let mut files_processed = 0u32;
-    let mut lines_read = 0u32;
-
-    for entry in WalkDir::new(dir)
+// ./testdata first, then the crate root, so the demo runs from anywhere
+fn demo_logs() -> anyhow::Result<PathBuf> {
+    [PathBuf::from("testdata"), Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata")]
         .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-    {
-        let path = entry.path();
-        let content = match std::fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
+        .find(|p| p.is_dir())
+        .context("testdata folder not found")
+}
 
-        files_processed += 1;
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+fn print_report(paths: &[PathBuf], summary: bool) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let mut sources = Vec::new();
+    for path in paths {
+        if !path.exists() {
+            bail!("no such file or folder: {}", path.display());
+        }
+        for entry in WalkDir::new(path).sort_by_file_name().into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_file() {
                 continue;
             }
-            lines_read += 1;
-            let event = auth_parser
-                .parse(trimmed)
-                .or_else(|_| log_parser.parse(trimmed));
-            if let Ok(mut e) = event {
-                intel.enrich(&mut e);
-                all_events.push(e);
+            match read_tail(entry.path(), 0) {
+                Ok(lines) => {
+                    sources.push(engine::parse_lines(lines.iter().map(String::as_str), "cli-scan"))
+                }
+                Err(e) => eprintln!("skipped: {e:#}"),
             }
         }
     }
+    let files = sources.len();
+    let config = Config::from_env();
+    let intel = IntelEngine::with_list(config.intel_file.as_deref().map(Path::new))?;
+    let mut events = engine::merge(sources);
+    let report = engine::analyze(&mut events, &intel, started);
 
-    info!(
-        "cli: parsed {} events from {} files ({} lines)",
-        all_events.len(),
-        files_processed,
-        lines_read
-    );
-
-    // analyze
-    info!("cli: running behavioral analysis");
-    let analysis = BehaviorEngine.analyze(&all_events);
-
-    info!("cli: computing risk score");
-    let risk = ScoringEngine.score(&analysis);
-
-    let recs = RecommendationEngine.generate(&analysis);
-    let elapsed_ms = start.elapsed().as_millis();
-    let report =
-        SecurityReport::build_with_latency(&risk, &analysis, &all_events, recs, elapsed_ms);
-
-    let json = serde_json::to_string_pretty(&report)?;
-    println!("{}", json);
-
-    let elapsed = start.elapsed();
+    if summary {
+        print_summary(&report);
+    } else {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
     eprintln!(
-        "\n--- scan complete: {} files, {} events, score={}, level={:?}, duration={:?} ---",
-        files_processed,
-        all_events.len(),
-        risk.total_score,
-        risk.level,
-        elapsed
+        "{files} files, {} events, {} incidents, risk {} in {:?}",
+        report.events_processed,
+        report.incidents.len(),
+        report.risk_score,
+        started.elapsed()
     );
-
     Ok(())
+}
+
+fn print_summary(report: &SecurityReport) {
+    let level = format!("{:?}", report.risk_level).to_lowercase();
+    println!("risk {}/100 ({level}), {} events\n", report.risk_score, report.events_processed);
+    if report.incidents.is_empty() {
+        println!("no incidents found");
+    }
+    for incident in &report.incidents {
+        let severity = format!("{:?}", incident.severity).to_lowercase();
+        println!("[{severity}] {} (score {})", incident.title, incident.score);
+        println!(
+            "  {} to {} utc",
+            incident.first_seen.format("%b %d %H:%M"),
+            incident.last_seen.format("%H:%M")
+        );
+        println!("  stages: {}", incident.tactics.join(" > "));
+        for finding in report.findings.iter().filter(|f| incident.finding_ids.contains(&f.id)) {
+            println!(
+                "  - {} {} ({})",
+                finding.first_seen.format("%H:%M:%S"),
+                finding.title,
+                finding.technique
+            );
+        }
+        if let Some(advice) = incident.recommendations.first() {
+            println!("  next: {advice}");
+        }
+        println!();
+    }
 }

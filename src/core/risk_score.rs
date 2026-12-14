@@ -1,7 +1,11 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-// risk level categories
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+use crate::core::telemetry_event::Severity;
+use crate::detect::finding::Finding;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RiskLevel {
     Low,
@@ -10,96 +14,101 @@ pub enum RiskLevel {
     Critical,
 }
 
-// anomaly counts and computed risk score
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskScore {
-    pub failed_logins: u32,
-    pub privilege_escalations: u32,
-    pub suspicious_processes: u32,
-    pub network_anomalies: u32,
     pub total_score: u32,
     pub level: RiskLevel,
 }
 
 impl RiskScore {
-    // weights: logins=25, escalations=30, processes=20, network=15
-    // clamped to 0..=100
-    pub fn compute(
-        failed_logins: u32,
-        privilege_escalations: u32,
-        suspicious_processes: u32,
-        network_anomalies: u32,
-    ) -> Self {
-        let raw = failed_logins * 25
-            + privilege_escalations * 30
-            + suspicious_processes * 20
-            + network_anomalies * 15;
-
-        let total_score = raw.min(100);
-
+    pub fn from_score(total_score: u32) -> Self {
         let level = match total_score {
             0..=19 => RiskLevel::Low,
             20..=49 => RiskLevel::Medium,
             50..=79 => RiskLevel::High,
             _ => RiskLevel::Critical,
         };
-
-        Self {
-            failed_logins,
-            privilege_escalations,
-            suspicious_processes,
-            network_anomalies,
-            total_score,
-            level,
-        }
+        Self { total_score, level }
     }
+}
+
+fn weight(severity: Severity) -> f64 {
+    match severity {
+        Severity::Critical => 0.55,
+        Severity::High => 0.30,
+        Severity::Medium => 0.12,
+        Severity::Low => 0.04,
+        Severity::Info => 0.0,
+    }
+}
+
+// each finding removes a share of the remaining distance to 100, so the score climbs quickly for a
+// serious attack but only reaches the top with overwhelming evidence. every repeat of the same rule
+// counts half as much as the one before: ten scanners are not ten times worse than one
+pub fn score<'a>(findings: impl Iterator<Item = &'a Finding>) -> u32 {
+    let mut sorted: Vec<&Finding> = findings.collect();
+    sorted.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    let mut repeats: HashMap<&str, i32> = HashMap::new();
+    let mut safe = 1.0;
+    for finding in sorted {
+        let seen = repeats.entry(&finding.rule).or_default();
+        safe *= 1.0 - weight(finding.severity) * 0.5_f64.powi(*seen);
+        *seen += 1;
+    }
+    ((1.0 - safe) * 100.0).round() as u32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
 
-    #[test]
-    fn low_risk_score() {
-        let score = RiskScore::compute(0, 0, 0, 1);
-        assert_eq!(score.total_score, 15);
-        assert_eq!(score.level, RiskLevel::Low);
+    fn finding(rule: &str, severity: Severity) -> Finding {
+        Finding {
+            id: String::new(),
+            rule: rule.into(),
+            title: String::new(),
+            description: String::new(),
+            severity,
+            tactic: String::new(),
+            technique: String::new(),
+            technique_name: String::new(),
+            hosts: vec![],
+            users: vec![],
+            source_ip: None,
+            first_seen: Utc::now(),
+            last_seen: Utc::now(),
+            count: 1,
+            event_ids: vec![],
+            recommendation: String::new(),
+        }
     }
 
     #[test]
-    fn medium_risk_score() {
-        let score = RiskScore::compute(1, 0, 0, 0);
-        // 25
-        assert_eq!(score.total_score, 25);
-        assert_eq!(score.level, RiskLevel::Medium);
+    fn nothing_found_is_zero() {
+        assert_eq!(score([].iter()), 0);
+        assert_eq!(RiskScore::from_score(0).level, RiskLevel::Low);
     }
 
     #[test]
-    fn high_risk_score() {
-        let score = RiskScore::compute(1, 1, 0, 0);
-        // 25 + 30 = 55
-        assert_eq!(score.total_score, 55);
-        assert_eq!(score.level, RiskLevel::High);
+    fn severity_sets_the_level() {
+        let level = |s| RiskScore::from_score(score([finding("a", s)].iter())).level;
+        assert_eq!(level(Severity::Medium), RiskLevel::Low);
+        assert_eq!(level(Severity::High), RiskLevel::Medium);
+        assert_eq!(level(Severity::Critical), RiskLevel::High);
     }
 
     #[test]
-    fn critical_risk_score() {
-        let score = RiskScore::compute(2, 1, 1, 1);
-        // 50 + 30 + 20 + 15 = 115 → clamped to 100
-        assert_eq!(score.total_score, 100);
-        assert_eq!(score.level, RiskLevel::Critical);
+    fn repeats_matter_less_than_variety() {
+        let same: Vec<_> = (0..4).map(|_| finding("a", Severity::High)).collect();
+        let varied: Vec<_> = ["a", "b", "c", "d"].map(|r| finding(r, Severity::High)).into();
+        assert!(score(same.iter()) < score(varied.iter()));
+        assert!(score(same.iter()) > score(same[..1].iter()));
     }
 
     #[test]
-    fn score_clamped_at_100() {
-        let score = RiskScore::compute(10, 10, 10, 10);
-        assert_eq!(score.total_score, 100);
-    }
-
-    #[test]
-    fn zero_inputs_produce_zero() {
-        let score = RiskScore::compute(0, 0, 0, 0);
-        assert_eq!(score.total_score, 0);
-        assert_eq!(score.level, RiskLevel::Low);
+    fn never_exceeds_a_hundred() {
+        let many: Vec<_> = (0..200).map(|i| finding(&i.to_string(), Severity::Critical)).collect();
+        assert_eq!(score(many.iter()), 100);
     }
 }

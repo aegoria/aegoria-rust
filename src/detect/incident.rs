@@ -1,0 +1,224 @@
+// groups findings that belong to the same attack
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+
+use super::finding::{Finding, list, stable_id, unique};
+use super::mitre::tactic_rank;
+use crate::core::telemetry_event::Severity;
+
+// findings on one host further apart than this are treated as separate stories
+fn max_gap() -> Duration {
+    Duration::hours(2)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Incident {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub severity: Severity,
+    // 0 to 100, see risk_score.rs
+    pub score: u32,
+    pub hosts: Vec<String>,
+    pub users: Vec<String>,
+    pub source_ips: Vec<String>,
+    // in kill chain order
+    pub tactics: Vec<String>,
+    pub techniques: Vec<String>,
+    pub first_seen: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+    pub event_count: u32,
+    // in time order
+    pub finding_ids: Vec<String>,
+    pub recommendations: Vec<String>,
+}
+
+// two findings are related when they overlap in time and share a source address or a host.
+// users are left out on purpose: "root" exists everywhere and would merge unrelated hosts
+fn related(a: &Finding, b: &Finding) -> bool {
+    let (early, late) = if a.first_seen <= b.first_seen { (a, b) } else { (b, a) };
+    if late.first_seen - early.last_seen > max_gap() {
+        return false;
+    }
+    (a.source_ip.is_some() && a.source_ip == b.source_ip)
+        || a.hosts.iter().any(|h| b.hosts.contains(h))
+}
+
+pub fn group(findings: &[Finding]) -> Vec<Incident> {
+    // union find over all pairs. findings are few, thousands of events collapse into dozens
+    let mut parent: Vec<usize> = (0..findings.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for i in 0..findings.len() {
+        for j in i + 1..findings.len() {
+            if related(&findings[i], &findings[j]) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                parent[a.max(b)] = a.min(b);
+            }
+        }
+    }
+
+    let mut groups: Vec<Vec<&Finding>> = vec![Vec::new(); findings.len()];
+    for (i, finding) in findings.iter().enumerate() {
+        let r = root(&mut parent, i);
+        groups[r].push(finding);
+    }
+    let mut incidents: Vec<Incident> =
+        groups.iter().filter(|g| !g.is_empty()).map(|g| build(g)).collect();
+    incidents.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.first_seen.cmp(&b.first_seen)));
+    incidents
+}
+
+fn build(findings: &[&Finding]) -> Incident {
+    let mut ordered = findings.to_vec();
+    ordered.sort_by(|a, b| a.first_seen.cmp(&b.first_seen).then_with(|| a.id.cmp(&b.id)));
+    let first = ordered[0];
+
+    let hosts = unique(ordered.iter().flat_map(|f| f.hosts.iter().map(String::as_str)));
+    let source_ips = unique(ordered.iter().filter_map(|f| f.source_ip.as_deref()));
+    let mut tactics = unique(ordered.iter().map(|f| f.tactic.as_str()));
+    tactics.sort_by_key(|t| tactic_rank(t));
+    let mut recommendations: Vec<String> = Vec::new();
+    // most urgent advice first
+    let mut by_severity = ordered.clone();
+    by_severity.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    for finding in &by_severity {
+        if !recommendations.contains(&finding.recommendation) {
+            recommendations.push(finding.recommendation.clone());
+        }
+    }
+
+    // who and when it started. later findings extend the incident without renaming it
+    let subject =
+        first.source_ip.as_deref().or(first.hosts.first().map(String::as_str)).unwrap_or_default();
+    Incident {
+        id: stable_id(&["incident", subject, &first.first_seen.to_rfc3339()]),
+        title: title(&ordered, &hosts, &source_ips),
+        summary: summary(&ordered),
+        severity: by_severity[0].severity,
+        score: crate::core::risk_score::score(ordered.iter().copied()),
+        users: unique(ordered.iter().flat_map(|f| f.users.iter().map(String::as_str))),
+        techniques: unique(ordered.iter().map(|f| f.technique.as_str())),
+        first_seen: first.first_seen,
+        last_seen: ordered.iter().map(|f| f.last_seen).max().unwrap_or(first.last_seen),
+        event_count: ordered.iter().map(|f| f.count).sum(),
+        finding_ids: ordered.iter().map(|f| f.id.clone()).collect(),
+        hosts,
+        source_ips,
+        tactics,
+        recommendations,
+    }
+}
+
+fn title(findings: &[&Finding], hosts: &[String], ips: &[String]) -> String {
+    if findings.len() == 1 {
+        return findings[0].title.clone();
+    }
+    let has = |rule: &str| findings.iter().any(|f| f.rule == rule);
+    let kind = if has("escalation_after_suspicious_login") {
+        "host takeover"
+    } else if has("login_after_brute_force") || has("login_from_listed_address") {
+        "account compromise"
+    } else if has("escalation_by_targeted_account") {
+        "possible account compromise"
+    } else if findings
+        .iter()
+        .all(|f| ["reconnaissance", "credential access"].contains(&f.tactic.as_str()))
+    {
+        "attempted break in"
+    } else {
+        "suspicious activity"
+    };
+    let from = if ips.is_empty() { String::new() } else { format!(" from {}", list(ips)) };
+    format!("{kind} on {}{from}", list(hosts))
+}
+
+// the attack told in order, one sentence per step
+fn summary(findings: &[&Finding]) -> String {
+    const STEPS: usize = 8;
+    let mut out: Vec<String> = findings
+        .iter()
+        .take(STEPS)
+        .map(|f| format!("{} {}.", f.first_seen.format("%H:%M"), f.title))
+        .collect();
+    if findings.len() > STEPS {
+        out.push(format!("{} more steps followed.", findings.len() - STEPS));
+    }
+    out.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::parse_lines;
+
+    fn incidents(lines: &[String]) -> Vec<Incident> {
+        group(&super::super::detect(&parse_lines(lines.iter().map(String::as_str), "t")))
+    }
+
+    fn burst(host: &str, hour: u32, ip: &str) -> Vec<String> {
+        (0..6)
+            .map(|s| format!("Mar 10 {hour:02}:00:0{s} {host} sshd[{s}]: Failed password for root from {ip} port 1 ssh2"))
+            .collect()
+    }
+
+    #[test]
+    fn one_attack_becomes_one_incident() {
+        let mut lines = burst("web", 10, "9.9.9.9");
+        lines.push(
+            "Mar 10 10:05:00 web sshd[8]: Accepted password for root from 9.9.9.9 port 1 ssh2"
+                .into(),
+        );
+        lines.push("Mar 10 10:06:00 web sudo: root : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/cat /etc/shadow".into());
+        lines.push("Mar 10 10:20:00 web nmap[9]: Starting Nmap scan".into());
+        let found = incidents(&lines);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].finding_ids.len(), 5);
+        assert_eq!(found[0].severity, Severity::Critical);
+        assert!(found[0].title.starts_with("host takeover on web"));
+        // kill chain order, not alphabetical
+        assert_eq!(
+            found[0].tactics,
+            ["initial access", "privilege escalation", "credential access", "discovery"]
+        );
+    }
+
+    #[test]
+    fn unrelated_attacks_stay_apart() {
+        let mut lines = burst("web", 2, "9.9.9.9");
+        lines.extend(burst("db", 2, "8.8.4.4"));
+        lines.extend(burst("web", 20, "7.7.7.7"));
+        assert_eq!(incidents(&lines).len(), 3);
+    }
+
+    #[test]
+    fn one_source_hitting_two_hosts_is_one_incident() {
+        let mut lines = burst("web", 2, "9.9.9.9");
+        lines.extend(burst("db", 3, "9.9.9.9"));
+        let found = incidents(&lines);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].hosts, ["db", "web"]);
+    }
+
+    #[test]
+    fn ids_survive_a_growing_attack() {
+        let mut lines = burst("web", 10, "9.9.9.9");
+        let before = incidents(&lines);
+        lines.push(
+            "Mar 10 10:02:00 web sshd[7]: Failed password for root from 9.9.9.9 port 1 ssh2".into(),
+        );
+        lines.push(
+            "Mar 10 10:05:00 web sshd[8]: Accepted password for root from 9.9.9.9 port 1 ssh2"
+                .into(),
+        );
+        let after = incidents(&lines);
+        assert_eq!(before[0].id, after[0].id);
+        assert!(after[0].score > before[0].score);
+    }
+}

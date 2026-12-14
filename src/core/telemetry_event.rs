@@ -4,7 +4,8 @@ use uuid::Uuid;
 
 use super::log_source::LogSource;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+// ordered from quiet to loud, so severities can be compared and maxed
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
@@ -14,7 +15,15 @@ pub enum Severity {
     Critical,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+// whether the action in the log line worked. absent when the line does not say
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Success,
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EventType {
     Authentication,
@@ -23,6 +32,20 @@ pub enum EventType {
     FileAccess,
     PrivilegeEscalation,
     SystemEvent,
+}
+
+impl EventType {
+    // compact name used in reports, stable across releases
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Authentication => "authentication",
+            Self::ProcessExecution => "processexecution",
+            Self::NetworkConnection => "networkconnection",
+            Self::FileAccess => "fileaccess",
+            Self::PrivilegeEscalation => "privilegeescalation",
+            Self::SystemEvent => "systemevent",
+        }
+    }
 }
 
 // central pipeline data type
@@ -49,7 +72,23 @@ pub struct TelemetryEvent {
     #[serde(default)]
     pub threat_tags: Vec<String>,
 
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+    // the command line, when the log line carries one (sudo, cron)
+    #[serde(default)]
+    pub command: Option<String>,
+    // syslog collapses duplicates into "message repeated n times", this keeps the real count
+    #[serde(default = "one")]
+    pub repeat_count: u32,
+
+    // everything after the process tag
+    #[serde(default)]
+    pub message: String,
     pub raw_log: String,
+}
+
+fn one() -> u32 {
+    1
 }
 
 impl TelemetryEvent {
@@ -81,8 +120,29 @@ impl TelemetryEvent {
             severity,
             mitre_technique: None,
             threat_tags: Vec::new(),
+            outcome: None,
+            command: None,
+            repeat_count: 1,
+            message: String::new(),
             raw_log,
         }
+    }
+
+    // events built without an outcome fall back to severity, which is how failures used to be marked
+    pub fn is_failed_login(&self) -> bool {
+        self.event_type == EventType::Authentication
+            && match self.outcome {
+                Some(outcome) => outcome == Outcome::Failure,
+                None => self.severity >= Severity::High,
+            }
+    }
+
+    pub fn is_successful_login(&self) -> bool {
+        self.event_type == EventType::Authentication
+            && match self.outcome {
+                Some(outcome) => outcome == Outcome::Success,
+                None => self.severity == Severity::Low,
+            }
     }
 
     // lightweight json for ml model ingestion

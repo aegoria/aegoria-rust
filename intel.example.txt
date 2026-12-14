@@ -1,0 +1,7 @@
+# reputation list, loaded with AEGORIA_INTEL_FILE=intel.txt
+# one address or network per line, with an optional label. most public blocklists load as they are.
+#
+# examples, all from ranges reserved for documentation:
+192.0.2.14        example botnet node
+198.51.100.0/28   example scanner network
+2001:db8:bad::/48 example ipv6 network

@@ -2,6 +2,8 @@ pub mod analyzer;
 pub mod api;
 pub mod collector;
 pub mod core;
+pub mod detect;
+pub mod engine;
 pub mod parser;
 pub mod reports;
 pub mod risk;

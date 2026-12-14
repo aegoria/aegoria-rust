@@ -1,43 +1,48 @@
 use tracing::info;
 
-use crate::core::telemetry_event::TelemetryEvent;
+use crate::core::telemetry_event::{EventType, TelemetryEvent};
+use crate::detect::{self, finding::Finding, incident, tools};
 
-use super::{AnalysisResult, Analyzer, anomaly_patterns, correlation};
+use super::{AnalysisResult, Analyzer};
 
 pub struct BehaviorEngine;
 
+const LOGIN_ATTACKS: &[&str] = &["brute_force", "password_spraying", "slow_brute_force"];
+const NETWORK: &[&str] = &["port_scan", "suspicious_port"];
+// rules that tie several events together
+const SEQUENCES: &[&str] = &[
+    "login_after_brute_force",
+    "escalation_after_suspicious_login",
+    "escalation_by_targeted_account",
+];
+
 impl Analyzer for BehaviorEngine {
     fn analyze(&self, events: &[TelemetryEvent]) -> AnalysisResult {
-        info!("analyzing {} telemetry events", events.len());
-
-        let failed_logins = anomaly_patterns::detect_failed_login_burst(events);
-        let privilege_escalations = anomaly_patterns::detect_privilege_escalation(events);
-        let suspicious_processes = anomaly_patterns::detect_suspicious_processes(events);
-        let network_anomalies = anomaly_patterns::detect_network_anomalies(events);
-
-        // event correlation
-        let mut correlation_findings = Vec::new();
-        correlation_findings.extend(correlation::correlate_login_then_escalation(events));
-        correlation_findings.extend(correlation::correlate_login_then_recon(events));
-        correlation_findings.extend(correlation::correlate_connections_and_suspicious_port(
-            events,
-        ));
-
+        let findings = detect::detect(events);
+        let incidents = incident::group(&findings);
         info!(
-            "analysis: {} bursts, {} escalations, {} procs, {} net, {} correlations",
-            failed_logins,
-            privilege_escalations,
-            suspicious_processes.len(),
-            network_anomalies.len(),
-            correlation_findings.len(),
+            "analyzed {} events: {} findings, {} incidents",
+            events.len(),
+            findings.len(),
+            incidents.len()
         );
 
+        let of = |rules: &'static [&'static str]| {
+            findings.iter().filter(move |f| rules.contains(&f.rule.as_str()))
+        };
+        let titles =
+            |list: &mut dyn Iterator<Item = &Finding>| list.map(|f| f.title.clone()).collect();
         AnalysisResult {
-            failed_logins,
-            privilege_escalations,
-            suspicious_processes,
-            network_anomalies,
-            correlation_findings,
+            failed_logins: of(LOGIN_ATTACKS).count() as u32,
+            privilege_escalations: events
+                .iter()
+                .filter(|e| e.event_type == EventType::PrivilegeEscalation)
+                .count() as u32,
+            suspicious_processes: tools::names(events),
+            network_anomalies: titles(&mut of(NETWORK)),
+            correlation_findings: titles(&mut of(SEQUENCES)),
+            findings,
+            incidents,
         }
     }
 }
@@ -45,9 +50,6 @@ impl Analyzer for BehaviorEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::log_source::LogSource;
-    use crate::core::telemetry_event::{EventType, Severity};
-    use chrono::Utc;
 
     #[test]
     fn empty_events_produce_empty_result() {
@@ -55,87 +57,7 @@ mod tests {
         assert_eq!(result.failed_logins, 0);
         assert_eq!(result.privilege_escalations, 0);
         assert!(result.suspicious_processes.is_empty());
-        assert!(result.network_anomalies.is_empty());
-        assert!(result.correlation_findings.is_empty());
-    }
-
-    #[test]
-    fn mixed_events_produce_correct_counts() {
-        let mut events = Vec::new();
-
-        // 6 failed logins from same ip → 1 burst
-        for _ in 0..6 {
-            let mut e = TelemetryEvent::new(
-                "d".into(),
-                "h".into(),
-                Utc::now(),
-                EventType::Authentication,
-                LogSource::AuthLog,
-                Severity::High,
-                "raw".into(),
-            );
-            e.source_ip = Some("10.0.0.1".into());
-            events.push(e);
-        }
-
-        // 2 privilege escalations
-        for _ in 0..2 {
-            events.push(TelemetryEvent::new(
-                "d".into(),
-                "h".into(),
-                Utc::now(),
-                EventType::PrivilegeEscalation,
-                LogSource::AuthLog,
-                Severity::Medium,
-                "raw".into(),
-            ));
-        }
-
-        // 1 suspicious process
-        let mut nmap = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            Utc::now(),
-            EventType::ProcessExecution,
-            LogSource::Syslog,
-            Severity::High,
-            "raw".into(),
-        );
-        nmap.process_name = Some("nmap".into());
-        events.push(nmap);
-
-        let result = BehaviorEngine.analyze(&events);
-        assert_eq!(result.failed_logins, 1);
-        assert_eq!(result.privilege_escalations, 2);
-        assert_eq!(result.suspicious_processes, vec!["nmap"]);
-    }
-
-    #[test]
-    fn produces_correlation_findings() {
-        let mut fail = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            Utc::now(),
-            EventType::Authentication,
-            LogSource::AuthLog,
-            Severity::High,
-            "raw".into(),
-        );
-        fail.username = Some("root".into());
-
-        let mut esc = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            Utc::now(),
-            EventType::PrivilegeEscalation,
-            LogSource::AuthLog,
-            Severity::Medium,
-            "raw".into(),
-        );
-        esc.username = Some("root".into());
-
-        let result = BehaviorEngine.analyze(&[fail, esc]);
-        assert!(!result.correlation_findings.is_empty());
-        assert!(result.correlation_findings[0].contains("root"));
+        assert!(result.findings.is_empty());
+        assert!(result.incidents.is_empty());
     }
 }
