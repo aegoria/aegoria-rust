@@ -1,12 +1,10 @@
-use anyhow::{Context, bail};
-
 use crate::core::log_source::LogSource;
-use crate::core::telemetry_event::{EventType, Severity, TelemetryEvent};
-use crate::utils::time::parse_syslog_timestamp;
+use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 
 use super::Parser;
+use super::header::parse_header;
 
-// auth log parser for ssh, sudo, pam events
+// auth log parser for ssh, sudo, su and pam events
 pub struct AuthParser {
     pub device_id: String,
 }
@@ -19,41 +17,31 @@ impl AuthParser {
 
 impl Parser for AuthParser {
     fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
-        if raw_line.len() < 16 {
-            bail!("line too short for auth log");
-        }
-
-        // checked slicing: a multibyte char at the boundary would panic with [..15]
-        let (Some(timestamp_str), Some(remainder)) = (raw_line.get(..15), raw_line.get(16..))
-        else {
-            bail!("auth log line is not ascii-aligned");
+        let header = parse_header(raw_line)?;
+        let Some(auth) = classify(header.process, header.message) else {
+            anyhow::bail!("not a recognized auth log entry");
         };
-        let timestamp = parse_syslog_timestamp(timestamp_str).context("bad auth log timestamp")?;
-
-        let mut parts = remainder.splitn(2, ' ');
-        let hostname = parts.next().unwrap_or("unknown").to_string();
-        let rest = parts.next().unwrap_or("");
-
-        let (process_name, process_id, message) = parse_tag_and_message(rest);
-        let auth_info = classify_auth_event(&process_name, &message)?;
 
         let mut event = TelemetryEvent::new(
             self.device_id.clone(),
-            hostname,
-            timestamp,
-            auth_info.event_type,
+            header.hostname.to_string(),
+            header.timestamp,
+            auth.event_type,
             LogSource::AuthLog,
-            auth_info.severity,
+            auth.severity,
             raw_line.to_string(),
         );
-        event.process_name = Some(process_name);
-        event.process_id = process_id;
-        event.username = auth_info.username;
-        event.source_ip = auth_info.source_ip;
-        event.privilege_level = auth_info.privilege_level;
-        event.mitre_technique = auth_info.mitre_technique;
-        event.network_port = auth_info.port;
-
+        event.process_name = Some(header.process.to_string());
+        event.process_id = header.pid;
+        event.message = header.message.to_string();
+        event.repeat_count = header.repeat_count;
+        event.outcome = auth.outcome;
+        event.username = auth.username;
+        event.source_ip = auth.source_ip;
+        event.network_port = auth.port;
+        event.command = auth.command;
+        event.privilege_level = auth.privilege_level;
+        event.mitre_technique = auth.technique.map(String::from);
         Ok(event)
     }
 }
@@ -61,122 +49,171 @@ impl Parser for AuthParser {
 struct AuthInfo {
     event_type: EventType,
     severity: Severity,
+    outcome: Option<Outcome>,
     username: Option<String>,
     source_ip: Option<String>,
+    port: Option<u16>,
+    command: Option<String>,
     privilege_level: Option<String>,
-    mitre_technique: Option<String>,
+    technique: Option<&'static str>,
+}
+
+impl AuthInfo {
+    fn new(event_type: EventType, severity: Severity) -> Self {
+        Self {
+            event_type,
+            severity,
+            outcome: None,
+            username: None,
+            source_ip: None,
+            port: None,
+            command: None,
+            privilege_level: None,
+            technique: None,
+        }
+    }
+}
+
+fn classify(process: &str, message: &str) -> Option<AuthInfo> {
+    let lower = message.to_ascii_lowercase();
+    let process = process.to_ascii_lowercase();
+    let login = |severity, outcome, technique, remote: Remote| AuthInfo {
+        outcome: Some(outcome),
+        username: remote.user,
+        source_ip: remote.ip,
+        port: remote.port,
+        technique,
+        ..AuthInfo::new(EventType::Authentication, severity)
+    };
+
+    // ssh failures (t1110 brute force)
+    if is_ssh_result(&lower, "failed ") {
+        let remote = parse_remote(message, " for ");
+        return Some(login(Severity::High, Outcome::Failure, Some("T1110"), remote));
+    }
+    // a name that does not exist here (t1078 valid accounts)
+    if lower.starts_with("invalid user ") {
+        let remote = parse_remote(message, "nvalid user ");
+        return Some(login(Severity::High, Outcome::Failure, Some("T1078"), remote));
+    }
+    if is_ssh_result(&lower, "accepted ") {
+        let remote = parse_remote(message, " for ");
+        return Some(login(Severity::Low, Outcome::Success, None, remote));
+    }
+
+    if process == "sudo" && !lower.starts_with("pam_") {
+        return Some(classify_sudo(message, &lower));
+    }
+    // su: "(to root) alice on pts/0"
+    if process == "su"
+        && let Some((target, rest)) = message.strip_prefix("(to ").and_then(|m| m.split_once(") "))
+    {
+        return Some(AuthInfo {
+            outcome: Some(Outcome::Success),
+            username: first_word(rest),
+            privilege_level: Some(target.to_string()),
+            technique: Some("T1548"),
+            ..AuthInfo::new(EventType::PrivilegeEscalation, Severity::Medium)
+        });
+    }
+
+    // pam failures from anything but sshd, which logs its own line for the same attempt
+    if lower.contains("authentication failure") && process != "sshd" {
+        return Some(AuthInfo {
+            outcome: Some(Outcome::Failure),
+            username: field(message, " user="),
+            source_ip: field(message, "rhost="),
+            technique: Some("T1110"),
+            ..AuthInfo::new(EventType::Authentication, Severity::High)
+        });
+    }
+    if lower.starts_with("pam_unix")
+        || lower.contains("session opened")
+        || lower.contains("session closed")
+        || lower.contains("authentication failure")
+    {
+        return Some(AuthInfo {
+            username: after(message, "for user ").map(|u| trim_uid(&u)),
+            ..AuthInfo::new(EventType::Authentication, Severity::Info)
+        });
+    }
+    None
+}
+
+// "failed password for ..", but not systemd's "failed to start .. for .."
+fn is_ssh_result(lower: &str, verb: &str) -> bool {
+    const METHODS: &[&str] =
+        &["password", "publickey", "keyboard-interactive", "none", "gssapi", "hostbased"];
+    lower.contains(" for ")
+        && lower.strip_prefix(verb).is_some_and(|rest| METHODS.iter().any(|m| rest.starts_with(m)))
+}
+
+// sudo: "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/bin/bash"
+fn classify_sudo(message: &str, lower: &str) -> AuthInfo {
+    let denied = lower.contains("not in sudoers")
+        || lower.contains("incorrect password attempt")
+        || lower.contains("command not allowed");
+    AuthInfo {
+        outcome: Some(if denied { Outcome::Failure } else { Outcome::Success }),
+        username: first_word(message),
+        privilege_level: field(message, "USER=").or_else(|| Some("root".into())),
+        command: message
+            .split_once("COMMAND=")
+            .map(|(_, c)| c.trim().to_string())
+            .filter(|c| !c.is_empty()),
+        technique: Some("T1548"),
+        ..AuthInfo::new(
+            EventType::PrivilegeEscalation,
+            if denied { Severity::High } else { Severity::Medium },
+        )
+    }
+}
+
+#[derive(Default)]
+struct Remote {
+    user: Option<String>,
+    ip: Option<String>,
     port: Option<u16>,
 }
 
-fn parse_tag_and_message(rest: &str) -> (String, Option<u32>, String) {
-    let (tag, message) = match rest.split_once(": ") {
-        Some((t, m)) => (t, m.to_string()),
-        None => (rest, String::new()),
+// "<user> from <ip> port <n>", read from the right. the name is whatever the client typed, so a
+// user called "x from 10.0.0.1" must not be able to pin an attack on someone else's address
+fn parse_remote(message: &str, before_user: &str) -> Remote {
+    let Some((_, rest)) = message.split_once(before_user) else {
+        return Remote::default();
     };
-
-    if let Some(bracket_start) = tag.find('[') {
-        let process_name = tag[..bracket_start].to_string();
-        let pid_str = tag[bracket_start + 1..].trim_end_matches(']');
-        let process_id = pid_str.parse::<u32>().ok();
-        (process_name, process_id, message)
-    } else {
-        (tag.to_string(), None, message)
-    }
+    let (user, tail) = rest.rsplit_once(" from ").unwrap_or((rest, ""));
+    let user = user.strip_prefix("invalid user ").unwrap_or(user).trim();
+    let mut words = tail.split_whitespace();
+    let ip = words.next().map(String::from);
+    let port = match words.next() {
+        Some("port") => words.next().and_then(|p| p.trim_end_matches(':').parse().ok()),
+        _ => None,
+    };
+    Remote { user: (!user.is_empty()).then(|| user.to_string()), ip, port }
 }
 
-fn classify_auth_event(process_name: &str, message: &str) -> anyhow::Result<AuthInfo> {
-    let msg = message.to_lowercase();
-    let pname = process_name.to_lowercase();
-
-    // failed ssh password (t1110 brute force)
-    if msg.starts_with("failed password") {
-        return Ok(AuthInfo {
-            event_type: EventType::Authentication,
-            severity: Severity::High,
-            username: extract_after(message, "for "),
-            source_ip: extract_after(message, "from "),
-            privilege_level: None,
-            mitre_technique: Some("T1110".into()),
-            port: extract_port(message),
-        });
-    }
-
-    // invalid user attempt (t1078 valid accounts)
-    if msg.starts_with("invalid user") {
-        return Ok(AuthInfo {
-            event_type: EventType::Authentication,
-            severity: Severity::High,
-            username: extract_after(message, "user "),
-            source_ip: extract_after(message, "from "),
-            privilege_level: None,
-            mitre_technique: Some("T1078".into()),
-            port: extract_port(message),
-        });
-    }
-
-    // accepted login
-    if msg.starts_with("accepted") {
-        return Ok(AuthInfo {
-            event_type: EventType::Authentication,
-            severity: Severity::Low,
-            username: extract_after(message, "for "),
-            source_ip: extract_after(message, "from "),
-            privilege_level: None,
-            mitre_technique: None,
-            port: extract_port(message),
-        });
-    }
-
-    // sudo usage (t1548 abuse elevation)
-    if pname == "sudo" {
-        return Ok(AuthInfo {
-            event_type: EventType::PrivilegeEscalation,
-            severity: Severity::Medium,
-            username: message.split_whitespace().next().map(String::from),
-            source_ip: None,
-            privilege_level: Some("root".into()),
-            mitre_technique: Some("T1548".into()),
-            port: None,
-        });
-    }
-
-    // pam session events
-    if pname.starts_with("pam_unix")
-        || msg.contains("session opened")
-        || msg.contains("session closed")
-    {
-        return Ok(AuthInfo {
-            event_type: EventType::Authentication,
-            severity: Severity::Info,
-            username: extract_after(message, "for user "),
-            source_ip: None,
-            privilege_level: None,
-            mitre_technique: None,
-            port: None,
-        });
-    }
-
-    // not an auth event
-    anyhow::bail!("not a recognized auth log entry")
+fn first_word(text: &str) -> Option<String> {
+    text.split_whitespace().next().map(String::from)
 }
 
-// extract first word after keyword
-fn extract_after(message: &str, keyword: &str) -> Option<String> {
-    let lower = message.to_lowercase();
-    let kw_lower = keyword.to_lowercase();
-    let idx = lower.find(&kw_lower)?;
-    let after = &message[idx + keyword.len()..];
-    Some(after.split_whitespace().next()?.to_string())
+// the word right after a marker. markers are ascii, so byte offsets stay on char boundaries
+fn after(message: &str, marker: &str) -> Option<String> {
+    let at = message.find(marker)?;
+    first_word(&message[at + marker.len()..])
 }
 
-// extract "port nnnn" from message
-fn extract_port(message: &str) -> Option<u16> {
-    let idx = message.to_lowercase().find("port ")?;
-    message[idx + 5..]
-        .split_whitespace()
-        .next()?
-        .parse::<u16>()
-        .ok()
+// like after, but an empty "rhost= user=root" yields nothing instead of the next field
+fn field(message: &str, marker: &str) -> Option<String> {
+    let at = message.find(marker)?;
+    let value =
+        message[at + marker.len()..].split(|c: char| c.is_whitespace() || c == ';').next()?;
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+// newer pam writes "root(uid=0)"
+fn trim_uid(user: &str) -> String {
+    user.split('(').next().unwrap_or(user).to_string()
 }
 
 #[cfg(test)]
@@ -244,11 +281,7 @@ mod tests {
     #[test]
     fn rejects_multibyte_boundary_without_panic() {
         // byte 14..16 is one char, so a plain [..15] slice would panic here
-        assert!(
-            parser()
-                .parse("Mar 10 10:00:0\u{e9} host sshd[1]: x")
-                .is_err()
-        );
+        assert!(parser().parse("Mar 10 10:00:0\u{e9} host sshd[1]: x").is_err());
     }
 
     #[test]
@@ -258,5 +291,65 @@ mod tests {
         let event = parser().parse(line).unwrap();
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("T1110"));
+    }
+
+    #[test]
+    fn service_failures_are_not_logins() {
+        let line = "Mar 10 10:00:00 host systemd[1]: Failed to start backup for user deploy";
+        assert!(parser().parse(line).is_err());
+    }
+
+    #[test]
+    fn unknown_users_keep_their_real_name() {
+        let line = "Mar 10 10:00:00 host sshd[500]: Failed password for invalid user bob from 1.2.3.4 port 22 ssh2";
+        let event = parser().parse(line).unwrap();
+        assert_eq!(event.username.as_deref(), Some("bob"));
+        assert_eq!(event.source_ip.as_deref(), Some("1.2.3.4"));
+        assert!(event.is_failed_login());
+    }
+
+    #[test]
+    fn a_crafted_username_cannot_spoof_the_source_address() {
+        let line = "Mar 10 10:00:00 host sshd[500]: Failed password for invalid user x from 10.0.0.1 from 6.6.6.6 port 22 ssh2";
+        let event = parser().parse(line).unwrap();
+        assert_eq!(event.source_ip.as_deref(), Some("6.6.6.6"));
+        assert_eq!(event.username.as_deref(), Some("x from 10.0.0.1"));
+    }
+
+    #[test]
+    fn reads_iso_timestamps_and_ipv6() {
+        let line = "2026-03-10T10:00:00.123456+00:00 host sshd[500]: Accepted publickey for deploy from 2001:db8::7 port 50122 ssh2: ED25519 SHA256:abc";
+        let event = parser().parse(line).unwrap();
+        assert!(event.is_successful_login());
+        assert_eq!(event.source_ip.as_deref(), Some("2001:db8::7"));
+        assert_eq!(event.network_port, Some(50122));
+    }
+
+    #[test]
+    fn sudo_keeps_the_command_and_marks_denials() {
+        let ok = parser().parse("Mar 10 10:00:00 host sudo: admin : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/cat /etc/shadow").unwrap();
+        assert_eq!(ok.command.as_deref(), Some("/bin/cat /etc/shadow"));
+        assert_eq!(ok.privilege_level.as_deref(), Some("root"));
+        assert_eq!(ok.outcome, Some(Outcome::Success));
+
+        let denied = parser().parse("Mar 10 10:00:00 host sudo: eve : user NOT in sudoers ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/sh").unwrap();
+        assert_eq!(denied.outcome, Some(Outcome::Failure));
+        assert_eq!(denied.severity, Severity::High);
+    }
+
+    #[test]
+    fn reads_su_and_pam_failures() {
+        let su = parser().parse("Mar 10 10:00:00 host su[9]: (to root) alice on pts/0").unwrap();
+        assert_eq!(su.event_type, EventType::PrivilegeEscalation);
+        assert_eq!(su.username.as_deref(), Some("alice"));
+
+        let pam = parser().parse("Mar 10 10:00:00 host gdm: pam_unix(gdm:auth): authentication failure; logname= uid=0 euid=0 tty= ruser= rhost=1.2.3.4  user=root").unwrap();
+        assert!(pam.is_failed_login());
+        assert_eq!(pam.username.as_deref(), Some("root"));
+        assert_eq!(pam.source_ip.as_deref(), Some("1.2.3.4"));
+
+        // sshd already logged this attempt as "failed password", counting both would double it
+        let ssh = parser().parse("Mar 10 10:00:00 host sshd[1]: pam_unix(sshd:auth): authentication failure; rhost=1.2.3.4  user=root").unwrap();
+        assert!(!ssh.is_failed_login());
     }
 }

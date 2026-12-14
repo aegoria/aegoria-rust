@@ -1,19 +1,73 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::core::telemetry_event::{EventType, Severity, TelemetryEvent};
+use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 
+// the ai service and the dashboard accept at most this many
+pub const MAX_EVENTS: usize = 20_000;
+const MAX_RAW_CHARS: usize = 1_000;
+
+// everything downstream services need, so they never have to guess from the description
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineEvent {
+    #[serde(default)]
+    pub id: Uuid,
     pub timestamp: DateTime<Utc>,
     pub event_type: String,
     pub description: String,
     pub severity: Severity,
     pub source_ip: Option<String>,
     pub username: Option<String>,
-    // lets downstream services attribute events to a device
     #[serde(default)]
     pub hostname: Option<String>,
+    #[serde(default)]
+    pub destination_ip: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub process_name: Option<String>,
+    #[serde(default)]
+    pub process_id: Option<u32>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub outcome: Option<Outcome>,
+    #[serde(default)]
+    pub mitre_technique: Option<String>,
+    #[serde(default)]
+    pub threat_tags: Vec<String>,
+    #[serde(default)]
+    pub repeat_count: u32,
+    #[serde(default)]
+    pub raw_log: String,
+}
+
+impl TimelineEvent {
+    fn new(e: &TelemetryEvent) -> Self {
+        Self {
+            id: e.id,
+            timestamp: e.timestamp,
+            event_type: e.event_type.label().into(),
+            description: describe_event(e),
+            severity: e.severity,
+            source_ip: e.source_ip.clone(),
+            username: e.username.clone(),
+            hostname: Some(e.hostname.clone()),
+            destination_ip: e.destination_ip.clone(),
+            port: e.network_port,
+            process_name: e.process_name.clone(),
+            process_id: e.process_id,
+            command: e.command.clone(),
+            outcome: e.outcome,
+            mitre_technique: e.mitre_technique.clone(),
+            threat_tags: e.threat_tags.clone(),
+            repeat_count: e.repeat_count,
+            raw_log: e.raw_log.chars().take(MAX_RAW_CHARS).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,121 +76,93 @@ pub struct AttackTimeline {
 }
 
 impl AttackTimeline {
-    // build chronological timeline from telemetry events
     pub fn build(events: &[TelemetryEvent]) -> Self {
-        let mut timeline_events: Vec<TimelineEvent> = events
+        Self::with_evidence(events, &HashSet::new())
+    }
+
+    // chronological. routine info events are left out unless a finding points at them
+    pub fn with_evidence(events: &[TelemetryEvent], evidence: &HashSet<Uuid>) -> Self {
+        let mut kept: Vec<&TelemetryEvent> = events
             .iter()
-            .filter(|e| e.severity != Severity::Info)
-            .map(|e| TimelineEvent {
-                timestamp: e.timestamp,
-                event_type: format!("{:?}", e.event_type).to_lowercase(),
-                description: describe_event(e),
-                severity: e.severity.clone(),
-                source_ip: e.source_ip.clone(),
-                username: e.username.clone(),
-                hostname: Some(e.hostname.clone()),
-            })
+            .filter(|e| e.severity != Severity::Info || evidence.contains(&e.id))
             .collect();
-
-        timeline_events.sort_by_key(|e| e.timestamp);
-
-        Self {
-            events: timeline_events,
+        if kept.len() > MAX_EVENTS {
+            // evidence first, then the loudest, then the newest
+            kept.sort_by_key(|e| {
+                std::cmp::Reverse((evidence.contains(&e.id), e.severity, e.timestamp))
+            });
+            kept.truncate(MAX_EVENTS);
         }
+        kept.sort_by_key(|e| e.timestamp);
+        Self { events: kept.into_iter().map(TimelineEvent::new).collect() }
     }
 }
 
 fn describe_event(event: &TelemetryEvent) -> String {
+    let user = event.username.as_deref().unwrap_or("unknown");
     let process = event.process_name.as_deref().unwrap_or("unknown");
-
-    match event.event_type {
+    let text = match event.event_type {
         EventType::Authentication => {
-            let user = event.username.as_deref().unwrap_or("unknown");
-            let ip = event.source_ip.as_deref().unwrap_or("local");
-            if event.severity == Severity::High || event.severity == Severity::Critical {
-                format!("failed login attempt by {} from {}", user, ip)
+            let from = event.source_ip.as_deref().unwrap_or("local");
+            if event.is_failed_login() {
+                format!("failed login attempt by {user} from {from}")
+            } else if event.is_successful_login() {
+                format!("successful login by {user} from {from}")
             } else {
-                format!("successful login by {} from {}", user, ip)
+                format!("{process}: {}", event.message)
             }
         }
         EventType::PrivilegeEscalation => {
-            let user = event.username.as_deref().unwrap_or("unknown");
-            format!("privilege escalation by {}", user)
+            let target = event.privilege_level.as_deref().unwrap_or("root");
+            let verb =
+                if event.outcome == Some(Outcome::Failure) { "was refused" } else { "ran as" };
+            match &event.command {
+                Some(command) => format!("{user} {verb} {target}: {command}"),
+                None => format!("privilege escalation by {user} to {target}"),
+            }
         }
-        EventType::ProcessExecution => {
-            format!("{} process started", process)
+        EventType::NetworkConnection if event.source_ip.is_some() => {
+            let from = event.source_ip.as_deref().unwrap_or("unknown");
+            let to = event.destination_ip.as_deref().unwrap_or(&event.hostname);
+            let port = event.network_port.map(|p| format!(":{p}")).unwrap_or_default();
+            let blocked = if event.outcome == Some(Outcome::Failure) { "blocked " } else { "" };
+            format!("{blocked}connection from {from} to {to}{port}")
         }
-        EventType::NetworkConnection => {
-            let ip = event.source_ip.as_deref().unwrap_or("unknown");
-            let port = event
-                .network_port
-                .map(|p| format!(" port {}", p))
-                .unwrap_or_default();
-            format!("network connection from {}{}", ip, port)
-        }
-        EventType::FileAccess => {
-            let path = event.file_path.as_deref().unwrap_or("unknown");
-            format!("file access: {}", path)
-        }
-        EventType::SystemEvent => {
-            format!("{}: system event", process)
-        }
-    }
+        _ => match &event.command {
+            Some(command) => format!("{process}: {command}"),
+            None => format!("{process}: {}", event.message),
+        },
+    };
+    let text: String = text.chars().take(300).collect();
+    if event.repeat_count > 1 { format!("{text} (x{})", event.repeat_count) } else { text }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::log_source::LogSource;
+    use crate::engine::parse_lines;
 
     #[test]
-    fn builds_sorted_timeline() {
-        let earlier = Utc::now() - chrono::Duration::minutes(5);
-        let later = Utc::now();
-
-        let mut e1 = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            later,
-            EventType::PrivilegeEscalation,
-            LogSource::AuthLog,
-            Severity::Medium,
-            "raw".into(),
+    fn sorted_described_and_without_noise() {
+        let events = parse_lines(
+            [
+                "Mar 10 10:05:00 web sudo: alice : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/ls /root",
+                "Mar 10 10:00:00 web sshd[5]: Failed password for root from 9.9.9.9 port 22 ssh2",
+                "Mar 10 10:01:00 web cron[7]: job completed",
+            ]
+            .into_iter(),
+            "t",
         );
-        e1.username = Some("admin".into());
-
-        let mut e2 = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            earlier,
-            EventType::Authentication,
-            LogSource::AuthLog,
-            Severity::High,
-            "raw".into(),
+        let timeline = AttackTimeline::build(&events);
+        let text: Vec<&str> = timeline.events.iter().map(|e| e.description.as_str()).collect();
+        assert_eq!(
+            text,
+            ["failed login attempt by root from 9.9.9.9", "alice ran as root: /bin/ls /root"]
         );
-        e2.username = Some("root".into());
-        e2.source_ip = Some("10.0.0.1".into());
+        assert_eq!(timeline.events[0].port, Some(22));
 
-        let timeline = AttackTimeline::build(&[e1, e2]);
-        assert_eq!(timeline.events.len(), 2);
-        // earlier event first
-        assert!(timeline.events[0].timestamp < timeline.events[1].timestamp);
-        assert!(timeline.events[0].description.contains("failed login"));
-        assert!(timeline.events[1].description.contains("escalation"));
-    }
-
-    #[test]
-    fn filters_info_severity() {
-        let event = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            Utc::now(),
-            EventType::SystemEvent,
-            LogSource::Syslog,
-            Severity::Info,
-            "raw".into(),
-        );
-        let timeline = AttackTimeline::build(&[event]);
-        assert!(timeline.events.is_empty());
+        // the quiet event comes back when a finding needs it as evidence
+        let evidence = HashSet::from([events[2].id]);
+        assert_eq!(AttackTimeline::with_evidence(&events, &evidence).events.len(), 3);
     }
 }

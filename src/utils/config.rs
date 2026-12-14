@@ -5,6 +5,8 @@ pub struct Config {
     pub api_host: String,
     pub api_port: u16,
     pub max_scan_lines: usize,
+    // extra reputation list, see threat_intel/ip_reputation.rs for the format
+    pub intel_file: Option<String>,
 }
 
 impl Default for Config {
@@ -15,7 +17,8 @@ impl Default for Config {
             // loopback by default: the engine reads local logs and should not be exposed
             api_host: "127.0.0.1".into(),
             api_port: 3000,
-            max_scan_lines: 1000,
+            max_scan_lines: 20_000,
+            intel_file: None,
         }
     }
 }
@@ -30,22 +33,18 @@ impl Config {
             api_host: env_string("AEGORIA_HOST", base.api_host),
             api_port: env_parse("AEGORIA_PORT", base.api_port),
             max_scan_lines: env_parse("AEGORIA_MAX_SCAN_LINES", base.max_scan_lines),
+            intel_file: Some(env_string("AEGORIA_INTEL_FILE", String::new()))
+                .filter(|p| !p.is_empty()),
         }
     }
 }
 
 fn env_string(key: &str, fallback: String) -> String {
-    std::env::var(key)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or(fallback)
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty()).unwrap_or(fallback)
 }
 
 fn env_parse<T: std::str::FromStr>(key: &str, fallback: T) -> T {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(fallback)
+    std::env::var(key).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(fallback)
 }
 
 #[cfg(test)]

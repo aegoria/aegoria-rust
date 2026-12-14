@@ -1,115 +1,143 @@
 # aegoria-rust
 
-the log analysis engine for [aegoria](https://github.com/aegoria). it reads syslog and auth logs, turns each line into a structured event, looks for patterns across those events, and writes a json report with a risk score, an attack timeline and some recommendations.
+the detection engine of [aegoria](https://github.com/aegoria). it reads system logs, spots attacks in them, and groups what belongs together into incidents: who got in, from where, what they did next, and what to do about it.
 
-it can run as a small http api or as a one off command line tool.
+it runs as a small http api, follows logs live, or works as a one off command line tool.
 
-## what it looks for
+```
+$ aegoria-rust demo --summary
+risk 99/100 (critical), 717 events
 
-- repeated failed logins from the same source (brute force, password spraying)
-- privilege escalation, such as sudo to root or special privilege logons
-- known offensive tools showing up in process names (`nmap`, `hydra`, `hashcat`, `nc` and a few others)
-- unusual network behaviour
-- combinations of the above, for example failed logins followed by an escalation for the same user
-
-source addresses are checked against a small built in reputation list. the risk score is a weighted sum of what was found, capped at 100.
+[critical] host takeover on web-prod-01 from 198.51.100.23, 203.0.113.66 (score 93)
+  Nov 28 06:56 to 07:02 utc
+  stages: reconnaissance > initial access > privilege escalation > credential access > discovery
+  - 06:56:55 password spraying from 203.0.113.66 (T1110.003)
+  - 06:59:08 account names probed from 198.51.100.23 (T1589)
+  - 07:00:03 backup logged in on web-prod-01 after a brute force (T1078)
+  - 07:00:49 backup gained elevated privileges on web-prod-01 (T1548.003)
+  ...
+```
 
 ## getting started
 
 you need a recent stable rust toolchain (the crate uses the 2024 edition).
 
 ```bash
-git clone https://github.com/aegoria/aegoria-rust.git
-cd aegoria-rust
-cargo build
+cargo run -- demo --summary     # analyze the bundled sample logs
+cargo run -- scan /var/log      # analyze your own files or folders
+cargo run                       # start the api on 127.0.0.1:3000
 ```
 
-start the api:
+without `--summary` the commands print the full report as json on stdout. everything else goes to stderr.
 
-```bash
-cargo run
+## how it works
+
+```mermaid
+flowchart LR
+    lines[log lines] --> events[events]
+    events --> findings[findings]
+    findings --> incidents[incidents]
+    incidents --> report[report]
+    intel[(reputation list)] --> events
 ```
 
-or produce a report from the sample logs without starting a server:
+an **event** is one parsed log line. a **finding** is one suspicious behaviour, mapped to a mitre att&ck technique, with the events that prove it. an **incident** is a set of findings that share a host or a source address and happened close together.
 
-```bash
-cargo run -- demo > report.json
-```
+ids are derived from content, so scanning the same log twice gives the same ids, and an incident keeps its id while the attack is still growing.
 
-you can also point it at any folder of log files with `cargo run -- path/to/logs`. in these command line modes, progress and log messages go to stderr, so stdout only contains the report.
+### what it detects
+
+| area | rules |
+| :-- | :-- |
+| logins | brute force, password spraying, slow brute force that stays under the radar, probing for account names |
+| break ins | a login that succeeds after an attack, a login from a listed address |
+| privileges | sudo from a suspicious session, sudo by an account under attack, refused sudo |
+| commands | reverse shells, downloads piped into a shell, log and history removal, password hash access, new accounts, admin group changes, ssh keys, cron changes, disabled firewalls |
+| tools | scanners, password crackers, exploitation frameworks, raw network pipes |
+| network | port scans and traffic on common shell ports, from firewall log lines |
+
+order matters everywhere. a user who logs in and *then* mistypes a password is not an intruder, and ordinary sudo use is not a finding.
+
+### the risk score
+
+each finding closes part of the distance to 100, depending on its severity. repeats of the same rule count half as much each time. one critical finding is enough for a high score, but only several different ones push it to the top.
+
+### log formats
+
+classic syslog (`Mar 10 10:00:00 host proc[1]: ...`), iso timestamps (current debian, ubuntu and `journalctl -o short-iso`), and rfc 5424. rsyslog's `message repeated n times` is unfolded.
 
 ## api
 
-the server listens on `127.0.0.1:3000` by default.
-
 | method | path | description |
 | :-- | :-- | :-- |
-| get | `/health` | basic service info |
+| get | `/health` | service and stream status |
 | get | `/docs` | list of endpoints |
 | post | `/scan` | read the configured logs and build a new report |
-| get | `/report` | the most recent report |
-| get | `/timeline` | the timeline from the most recent report |
-| post | `/stream/start` | start following the logs as they grow |
-| post | `/stream/stop` | stop following |
+| get | `/report` | the latest report |
+| get | `/incidents`, `/findings`, `/timeline` | parts of the latest report |
+| post | `/stream/start`, `/stream/stop` | follow the logs as they grow |
+| get | `/stream/status` | whether a stream is running |
+
+`GET /report?after=<version>&wait=25` waits until there is a report newer than the one you have, and answers 204 if there is none in time. the version is in the `x-report-version` header.
+
+a scan that cannot read any log answers 503. an empty report would look like an all clear.
+
+## live mode
 
 ```bash
-curl -X POST http://127.0.0.1:3000/scan
-curl http://127.0.0.1:3000/report
+export AEGORIA_SYSLOG_PATH=live/syslog AEGORIA_AUTHLOG_PATH=live/auth.log
+cargo run                                              # terminal 1
+curl -X POST http://127.0.0.1:3000/stream/start        # terminal 2
+python3 scripts/simulate_attack.py live
+curl -s http://127.0.0.1:3000/incidents
 ```
+
+the simulator only writes text to the two files, it does not attack anything. the stream survives log rotation and looks at the whole session at once, so a slow attack is still seen from its first step.
 
 ## configuration
 
-everything has a default, and each setting can be changed with an environment variable:
+| variable | default | |
+| :-- | :-- | :-- |
+| `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` | |
+| `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` | |
+| `AEGORIA_HOST` | `127.0.0.1` | |
+| `AEGORIA_PORT` | `3000` | |
+| `AEGORIA_MAX_SCAN_LINES` | `20000` | newest lines read per file, 0 for all |
+| `AEGORIA_INTEL_FILE` | none | list of bad addresses, see [intel.example.txt](intel.example.txt) |
 
-| variable | default |
-| :-- | :-- |
-| `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` |
-| `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` |
-| `AEGORIA_HOST` | `127.0.0.1` |
-| `AEGORIA_PORT` | `3000` |
-| `AEGORIA_MAX_SCAN_LINES` | `1000` |
+the api has no login, which is why it only listens on localhost. do not expose it.
 
-the host defaults to loopback because the engine reads local system logs. only change it if you know who can reach the port.
+only documentation ranges are listed out of the box, because the sample logs use them. for real use, point `AEGORIA_INTEL_FILE` at a blocklist you trust. most public ones load without changes.
 
-## sample data
-
-`testdata/` contains generated logs for linux, macos and windows, around 700 lines in total, with a few attack scenarios mixed into normal activity. the demo command and the dataset tests both use it. to regenerate it:
-
-```bash
-python scripts/generate_testdata.py
-```
-
-the generator uses a fixed seed, so the output is the same every time.
-
-## tests and benchmarks
+## development
 
 ```bash
 cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets -- -D warnings
 cargo bench
 ```
 
-on our machines the full pipeline handles 10,000 events in about 3 ms. treat that as a rough number, it depends heavily on the hardware.
-
-## project layout
+on an apple silicon laptop, 100,000 log lines take about a quarter of a second from text to report.
 
 ```
 src/
-  collector/     reads the log files
-  parser/        turns lines into events
-  analyzer/      pattern detection, correlation, timeline
-  threat_intel/  ip reputation
-  risk/          scoring
-  reports/       report and recommendations
+  parser/        log lines to events
+  threat_intel/  address reputation
+  detect/        the rules, findings and incidents
+  analyzer/      overview counts and the timeline
+  core/          shared types and the risk score
+  reports/       the report
+  engine.rs      ties the steps together, used by everything below
   streaming/     following logs live
   api/           http routes
-  cli.rs         demo and folder scan commands
-tests/           integration tests
-benches/         benchmarks
-testdata/        sample logs
-scripts/         sample log generator
+  cli.rs         commands
+testdata/        sample logs, made by scripts/generate_testdata.py
 ```
+
+to add a rule, define a `Rule` in the matching file under `src/detect/`, return findings from its `detect` function, and add the technique to `mitre.rs` if it is new.
 
 ## limitations
 
-the parsers only understand the log formats in `testdata/`. real systems vary a lot, so expect some lines to be skipped. the reputation list is static, and the engine has not been tested against large, long running log files.
+- only text logs are read. windows event logs have to be forwarded as syslog.
+- timestamps without a timezone are taken as utc.
+- rules look for known patterns. an attacker who avoids them, or who edits the logs first, will not be seen.

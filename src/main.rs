@@ -1,58 +1,50 @@
-use axum::Router;
-use axum::routing::{get, post};
 use tracing::info;
 
-use aegoria_rust::api::routes;
-use aegoria_rust::api::server::AppState;
-use aegoria_rust::utils;
+use aegoria_rust::api::server::{AppState, router};
+use aegoria_rust::utils::config::Config;
 
 mod cli;
 
-const BANNER: &str = r#"
-     _    _____ ____ ___  ____  ___    _
-    / \  | ____/ ___/ _ \|  _ \|_ _|  / \
-   / _ \ |  _|| |  | | | | |_) || |  / _ \
-  / ___ \| |__| |__| |_| |  _ < | | / ___ \
- /_/   \_|_____\____\___/|_| \_|___/_/   \_\
-
- Observe. Detect. Protect.
- Telemetry Engine v0.1.0
-"#;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // logs go to stderr so stdout carries only the report json in cli mode
+    // logs go to stderr so stdout carries only the report in command line mode
+    let commands = std::env::args().len() > 1;
+    let default = if commands { "aegoria_rust=warn" } else { "aegoria_rust=info" };
     tracing_subscriber::fmt()
-        .with_env_filter("aegoria_rust=info")
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| default.into()),
+        )
         .with_writer(std::io::stderr)
         .init();
 
-    // check for cli subcommand
-    if let Some(result) = cli::try_run()? {
-        return result;
+    if cli::run()? {
+        return Ok(());
     }
 
-    println!("{}", BANNER);
-
-    let config = utils::config::Config::from_env();
+    let config = Config::from_env();
     let addr = format!("{}:{}", config.api_host, config.api_port);
-    let state = AppState::new(config);
-
-    let app = Router::new()
-        .route("/health", get(routes::health))
-        .route("/docs", get(routes::docs))
-        .route("/report", get(routes::get_report))
-        .route("/scan", post(routes::post_scan))
-        .route("/stream/start", post(routes::post_stream_start))
-        .route("/stream/stop", post(routes::post_stream_stop))
-        .route("/timeline", get(routes::get_timeline))
-        .with_state(state);
-
-    info!("aegoria telemetry engine starting on {addr}");
-    info!("endpoints: /health /docs /scan /report /timeline /stream/start /stream/stop");
-
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
-
+    let state = AppState::new(config)?;
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| anyhow::anyhow!("cannot listen on {addr}: {e}"))?;
+    info!("aegoria telemetry engine {} on http://{addr}", env!("CARGO_PKG_VERSION"));
+    axum::serve(listener, router(state)).with_graceful_shutdown(shutdown()).await?;
     Ok(())
+}
+
+// docker stops containers with sigterm, terminals with ctrl c
+async fn shutdown() {
+    let ctrl_c = async { tokio::signal::ctrl_c().await.ok() };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let Ok(mut term) = signal(SignalKind::terminate()) else {
+            ctrl_c.await;
+            return;
+        };
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
 }
