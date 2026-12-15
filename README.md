@@ -2,6 +2,8 @@
 
 the detection engine of [aegoria](https://github.com/aegoria). it reads system logs, spots attacks in them, and groups what belongs together into incidents: who got in, from where, what they did next, and what to do about it.
 
+new here? [WALKTHROUGH.md](WALKTHROUGH.md) explains it step by step, starting with how to run it.
+
 it runs as a small http api, follows logs live, or works as a one off command line tool.
 
 ```
