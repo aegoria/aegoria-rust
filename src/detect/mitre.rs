@@ -1,15 +1,18 @@
-// the att&ck techniques our rules map to. tactics are listed in kill chain order
+// the att&ck techniques our rules map to, as of att&ck 20. tactics are listed in kill chain order
 
 pub const TACTICS: &[&str] = &[
     "reconnaissance",
+    "resource development",
     "initial access",
     "execution",
     "persistence",
     "privilege escalation",
-    "defense evasion",
+    "stealth",
+    "defense impairment",
     "credential access",
     "discovery",
     "lateral movement",
+    "collection",
     "command and control",
     "exfiltration",
     "impact",
@@ -22,7 +25,6 @@ const TECHNIQUES: &[(&str, &str)] = &[
     ("T1059", "command and scripting interpreter"),
     ("T1059.001", "powershell"),
     ("T1059.004", "unix shell"),
-    ("T1070.002", "clear linux or mac system logs"),
     ("T1070.003", "clear command history"),
     ("T1078", "valid accounts"),
     ("T1078.003", "local accounts"),
@@ -36,10 +38,11 @@ const TECHNIQUES: &[(&str, &str)] = &[
     ("T1136.001", "create local account"),
     ("T1190", "exploit public facing application"),
     ("T1548.003", "sudo and sudo caching"),
-    ("T1562.004", "disable or modify firewall"),
     ("T1571", "non standard port"),
     ("T1589", "gather victim identity information"),
     ("T1595", "active scanning"),
+    ("T1685.006", "clear linux or mac system logs"),
+    ("T1686", "disable or modify system firewall"),
 ];
 
 pub fn technique_name(id: &str) -> &'static str {
