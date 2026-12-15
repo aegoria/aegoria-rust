@@ -80,16 +80,25 @@ impl AttackTimeline {
         Self::with_evidence(events, &HashSet::new())
     }
 
-    // chronological. routine info events are left out unless a finding points at them
+    // chronological. routine info events are left out unless a finding points at them. logins that
+    // worked always stay: an investigation needs them to tell an account's owner from a stranger
     pub fn with_evidence(events: &[TelemetryEvent], evidence: &HashSet<Uuid>) -> Self {
         let mut kept: Vec<&TelemetryEvent> = events
             .iter()
-            .filter(|e| e.severity != Severity::Info || evidence.contains(&e.id))
+            .filter(|e| {
+                e.severity != Severity::Info || evidence.contains(&e.id) || e.is_successful_login()
+            })
             .collect();
         if kept.len() > MAX_EVENTS {
-            // evidence first, then the loudest, then the newest
+            // logins that worked first (they are few, and a crowd of failed ones would push them
+            // out), then evidence, then the loudest, then the newest
             kept.sort_by_key(|e| {
-                std::cmp::Reverse((evidence.contains(&e.id), e.severity, e.timestamp))
+                std::cmp::Reverse((
+                    e.is_successful_login(),
+                    evidence.contains(&e.id),
+                    e.severity,
+                    e.timestamp,
+                ))
             });
             kept.truncate(MAX_EVENTS);
         }
@@ -164,5 +173,16 @@ mod tests {
         // the quiet event comes back when a finding needs it as evidence
         let evidence = HashSet::from([events[2].id]);
         assert_eq!(AttackTimeline::with_evidence(&events, &evidence).events.len(), 3);
+    }
+
+    #[test]
+    fn logins_that_worked_are_always_kept() {
+        let events = parse_lines(
+            ["Mar 10 10:00:00 web sshd[5]: Accepted publickey for alice from 10.0.0.8 port 50000 ssh2"]
+                .into_iter(),
+            "t",
+        );
+        let timeline = AttackTimeline::build(&events);
+        assert_eq!(timeline.events.len(), 1, "{:?}", events[0].severity);
     }
 }
