@@ -1,4 +1,6 @@
-# aegoria-rust walkthrough
+created, written and tested by **Anshuman Krishna YADAV** and **Orlando KODJO**.
+
+## aegoria-rust walkthrough
 
 the engine of aegoria: it reads log files and finds attacks in them. this is a short tour of how it works and where to look.
 
