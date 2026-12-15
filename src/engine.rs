@@ -64,6 +64,27 @@ pub fn parse_lines<'a>(
     events
 }
 
+// iso and rfc 5424 lines start with the year, after an optional <priority>
+fn has_year(raw: &str) -> bool {
+    let body = raw.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(raw, |(_, r)| r);
+    let body = body.strip_prefix("1 ").unwrap_or(body);
+    body.starts_with(|c: char| c.is_ascii_digit())
+}
+
+// for an archived log whose year is known: moves the lines without a year so the newest is in it
+pub fn set_year(events: &mut [TelemetryEvent], year: i32) {
+    let Some(newest) = events.iter().filter(|e| !has_year(&e.raw_log)).map(|e| e.timestamp).max()
+    else {
+        return;
+    };
+    let shift = year - newest.year();
+    for event in events.iter_mut().filter(|e| !has_year(&e.raw_log)) {
+        if let Some(moved) = event.timestamp.with_year(event.timestamp.year() + shift) {
+            event.timestamp = moved;
+        }
+    }
+}
+
 // classic syslog lines carry no year, so each is placed in the past year on its own. in an old log
 // that tears the file apart: read on dec 14, dec 12 is this year and dec 15 the last. lines are
 // written in order, so none can be a year ahead of the one after it
@@ -71,12 +92,8 @@ fn settle_years(events: &mut [TelemetryEvent]) {
     for i in (1..events.len()).rev() {
         let next = events[i].timestamp;
         let event = &mut events[i - 1];
-        let line =
-            event.raw_log.trim_start_matches(|c: char| "<>".contains(c) || c.is_ascii_digit());
-        let has_year = event.raw_log.len() > line.len() && !event.raw_log.starts_with('<')
-            || line.starts_with(' ');
         // half a year, so that a clock set back a little does not count
-        while !has_year && event.timestamp - next > Duration::days(180) {
+        while !has_year(&event.raw_log) && event.timestamp - next > Duration::days(180) {
             let Some(earlier) = event.timestamp.with_year(event.timestamp.year() - 1) else {
                 break;
             };
@@ -142,6 +159,22 @@ mod tests {
         let lines = [day(-3), day(5)];
         let events = parse_lines(lines.iter().map(String::as_str), "t");
         assert_eq!((events[1].timestamp - events[0].timestamp).num_days(), 8);
+    }
+
+    #[test]
+    fn a_known_year_can_be_given() {
+        let lines = [
+            "Dec 30 10:00:00 web cron[1]: a",
+            "Jan  2 10:00:00 web cron[1]: b",
+            "2026-03-10T10:00:00Z web cron[1]: c",
+        ];
+        let mut events = parse_lines(lines.into_iter(), "t");
+        set_year(&mut events, 2014);
+        let years: Vec<i32> = events.iter().map(|e| e.timestamp.year()).collect();
+        assert_eq!(years, [2013, 2014, 2026]);
+        assert!(has_year("<34>1 2026-03-10T10:00:00Z web"));
+        assert!(has_year("<34>2026-03-10T10:00:00Z web"));
+        assert!(!has_year("<34>Mar 10 10:00:00 web") && !has_year("Mar 10 10:00:00 web"));
     }
 
     #[test]

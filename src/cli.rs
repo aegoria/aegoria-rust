@@ -16,8 +16,9 @@ aegoria telemetry engine
 usage:
   aegoria-rust                     start the api
   aegoria-rust demo [--summary]    analyze the bundled sample logs
-  aegoria-rust scan <path>... [--summary]
-                                   analyze log files, or every file in a folder
+  aegoria-rust scan <path>... [--summary] [--year 2014]
+                                   analyze log files, or every file in a folder.
+                                   --year puts an old log that has no years in the right one
   aegoria-rust --help | --version
 
 the report is printed as json. --summary prints a readable overview instead.
@@ -28,6 +29,17 @@ pub fn run() -> anyhow::Result<bool> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let summary = args.iter().any(|a| a == "--summary");
     args.retain(|a| a != "--summary");
+    let year = match args.iter().position(|a| a == "--year") {
+        Some(at) => {
+            let value = args.get(at + 1).and_then(|y| y.parse::<i32>().ok());
+            let Some(year) = value.filter(|y| (1970..=9999).contains(y)) else {
+                bail!("--year needs a year, such as --year 2014");
+            };
+            args.drain(at..at + 2);
+            Some(year)
+        }
+        None => None,
+    };
 
     let Some((command, rest)) = args.split_first() else {
         if summary {
@@ -39,13 +51,13 @@ pub fn run() -> anyhow::Result<bool> {
         "serve" if rest.is_empty() => return Ok(false),
         "help" | "-h" | "--help" => println!("{HELP}"),
         "-V" | "--version" => println!("aegoria-rust {}", env!("CARGO_PKG_VERSION")),
-        "demo" if rest.is_empty() => print_report(&[demo_logs()?], summary)?,
+        "demo" if rest.is_empty() => print_report(&[demo_logs()?], summary, year)?,
         "scan" if !rest.is_empty() => {
-            print_report(&rest.iter().map(PathBuf::from).collect::<Vec<_>>(), summary)?
+            print_report(&rest.iter().map(PathBuf::from).collect::<Vec<_>>(), summary, year)?
         }
         // a bare path keeps working as a shorthand for scan
         path if rest.is_empty() && Path::new(path).exists() => {
-            print_report(&[path.into()], summary)?
+            print_report(&[path.into()], summary, year)?
         }
         other => bail!("unknown command or missing file: {other}\n\n{HELP}"),
     }
@@ -60,7 +72,7 @@ fn demo_logs() -> anyhow::Result<PathBuf> {
         .context("testdata folder not found")
 }
 
-fn print_report(paths: &[PathBuf], summary: bool) -> anyhow::Result<()> {
+fn print_report(paths: &[PathBuf], summary: bool, year: Option<i32>) -> anyhow::Result<()> {
     let started = Instant::now();
     let mut sources = Vec::new();
     for path in paths {
@@ -73,7 +85,12 @@ fn print_report(paths: &[PathBuf], summary: bool) -> anyhow::Result<()> {
             }
             match read_tail(entry.path(), 0) {
                 Ok(lines) => {
-                    sources.push(engine::parse_lines(lines.iter().map(String::as_str), "cli-scan"))
+                    let mut events =
+                        engine::parse_lines(lines.iter().map(String::as_str), "cli-scan");
+                    if let Some(year) = year {
+                        engine::set_year(&mut events, year);
+                    }
+                    sources.push(events);
                 }
                 Err(e) => eprintln!("skipped: {e:#}"),
             }
