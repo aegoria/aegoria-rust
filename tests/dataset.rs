@@ -42,7 +42,9 @@ fn linux_shows_a_full_takeover() {
             "password_spraying",
         ]
     );
-    assert_eq!(report.incidents.len(), 1);
+    // the takeover, and a stranger at another address who tried some names and left
+    assert_eq!(report.incidents.len(), 2);
+    assert_eq!(report.incidents[1].source_ips, ["198.51.100.23"]);
     let incident = &report.incidents[0];
     assert_eq!(incident.severity, Severity::Critical);
     assert_eq!(incident.hosts, ["web-prod-01"]);
@@ -101,7 +103,7 @@ fn reports_survive_a_json_round_trip() {
     let json = serde_json::to_string(&report(&["linux"])).unwrap();
     let back: SecurityReport = serde_json::from_str(&json).unwrap();
     assert_eq!(back.schema_version, 2);
-    assert_eq!(back.incidents.len(), 1);
+    assert_eq!(back.incidents.len(), 2);
 }
 
 #[test]

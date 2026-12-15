@@ -85,8 +85,8 @@ const PATTERNS: &[Pattern] = &[
         rule: rule(
             "log_tampering",
             Severity::Critical,
-            "defense evasion",
-            "T1070.002",
+            "defense impairment",
+            "T1685.006",
             "preserve the remaining logs off the host before doing anything else",
         ),
         what: "log removal",
@@ -103,7 +103,7 @@ const PATTERNS: &[Pattern] = &[
         rule: rule(
             "history_tampering",
             Severity::High,
-            "defense evasion",
+            "stealth",
             "T1070.003",
             "compare with audit logs for the commands that were hidden",
         ),
@@ -175,8 +175,8 @@ const PATTERNS: &[Pattern] = &[
         rule: rule(
             "firewall_disabled",
             Severity::High,
-            "defense evasion",
-            "T1562.004",
+            "defense impairment",
+            "T1686",
             "turn the firewall back on and check what connected in the meantime",
         ),
         what: "firewall switched off",

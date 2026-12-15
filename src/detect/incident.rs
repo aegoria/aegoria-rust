@@ -1,5 +1,7 @@
 // groups findings that belong to the same attack
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -32,9 +34,26 @@ pub struct Incident {
     // in time order
     pub finding_ids: Vec<String>,
     pub recommendations: Vec<String>,
+    // many unrelated strangers guessing on one host in one day, none of whom got in
+    #[serde(default)]
+    pub background: bool,
+}
+
+// strangers guessing on the same host and day become one background incident from this many on
+const BACKGROUND_FROM: usize = 3;
+// background guessing is worth knowing about, never worth waking someone up for
+const BACKGROUND_SCORE: u32 = 30;
+const BACKGROUND_ADVICE: &str = "nothing shows that anyone got in. allowing only keys for ssh, and a rate limit such as fail2ban, keeps this noise away";
+
+// guessing from outside, with nothing that shows it worked
+fn is_attempt(f: &Finding) -> bool {
+    ["brute_force", "password_spraying", "slow_brute_force", "account_enumeration"]
+        .contains(&f.rule.as_str())
 }
 
 // two findings are related when they overlap in time and share a source address or a host.
+// a host on the internet is always being guessed at by strangers who have nothing to do with each
+// other, so for mere attempts the host is not enough.
 // users are left out on purpose: "root" exists everywhere and would merge unrelated hosts
 fn related(a: &Finding, b: &Finding) -> bool {
     let (early, late) = if a.first_seen <= b.first_seen { (a, b) } else { (b, a) };
@@ -42,7 +61,7 @@ fn related(a: &Finding, b: &Finding) -> bool {
         return false;
     }
     (a.source_ip.is_some() && a.source_ip == b.source_ip)
-        || a.hosts.iter().any(|h| b.hosts.contains(h))
+        || (!is_attempt(a) && !is_attempt(b) && a.hosts.iter().any(|h| b.hosts.contains(h)))
 }
 
 pub fn group(findings: &[Finding]) -> Vec<Incident> {
@@ -69,8 +88,26 @@ pub fn group(findings: &[Finding]) -> Vec<Incident> {
         let r = root(&mut parent, i);
         groups[r].push(finding);
     }
-    let mut incidents: Vec<Incident> =
-        groups.iter().filter(|g| !g.is_empty()).map(|g| build(g)).collect();
+    // an internet facing host is guessed at all day long. one incident per stranger would bury the
+    // attacks that matter, so strangers who never got anywhere are put together per host and day
+    let mut crowds: BTreeMap<(&str, String), Vec<&Vec<&Finding>>> = BTreeMap::new();
+    let mut incidents: Vec<Incident> = Vec::new();
+    for group in groups.iter().filter(|g| !g.is_empty()) {
+        if group.iter().all(|f| is_attempt(f)) && group[0].source_ip.is_some() {
+            let host = group[0].hosts.first().map_or("", String::as_str);
+            let day = group.iter().map(|f| f.first_seen).min().unwrap_or_default();
+            crowds.entry((host, day.format("%Y-%m-%d").to_string())).or_default().push(group);
+        } else {
+            incidents.push(build(group));
+        }
+    }
+    for ((host, day), crowd) in crowds {
+        if crowd.len() < BACKGROUND_FROM {
+            incidents.extend(crowd.into_iter().map(|g| build(g)));
+        } else {
+            incidents.push(background(host, &day, &crowd));
+        }
+    }
     incidents.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.first_seen.cmp(&b.first_seen)));
     incidents
 }
@@ -113,7 +150,32 @@ fn build(findings: &[&Finding]) -> Incident {
         source_ips,
         tactics,
         recommendations,
+        background: false,
     }
+}
+
+fn background(host: &str, day: &str, crowd: &[&Vec<&Finding>]) -> Incident {
+    let findings: Vec<&Finding> = crowd.iter().flat_map(|g| g.iter().copied()).collect();
+    let mut incident = build(&findings);
+    let attempts: u32 = findings.iter().map(|f| f.count).sum();
+    incident.id = stable_id(&["background", host, day]);
+    incident.title = format!(
+        "background guessing on {host}: {} addresses, nobody got in",
+        incident.source_ips.len()
+    );
+    incident.summary = format!(
+        "{} addresses tried to log in {attempts} times between {} and {} utc, with {} account names. \
+         none of them got in.",
+        incident.source_ips.len(),
+        incident.first_seen.format("%H:%M"),
+        incident.last_seen.format("%H:%M"),
+        incident.users.len()
+    );
+    incident.severity = incident.severity.min(Severity::Medium);
+    incident.score = incident.score.min(BACKGROUND_SCORE);
+    incident.recommendations.insert(0, BACKGROUND_ADVICE.into());
+    incident.background = true;
+    incident
 }
 
 fn title(findings: &[&Finding], hosts: &[String], ips: &[String]) -> String {
@@ -204,6 +266,34 @@ mod tests {
         let found = incidents(&lines);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].hosts, ["db", "web"]);
+    }
+
+    #[test]
+    fn strangers_guessing_at_the_same_time_stay_apart() {
+        let mut lines = burst("web", 10, "9.9.9.9");
+        lines.extend(burst("web", 10, "7.7.7.7"));
+        lines.push("Mar 10 10:20:00 web nmap[9]: Starting Nmap scan".into());
+        assert_eq!(incidents(&lines).len(), 3);
+    }
+
+    #[test]
+    fn a_crowd_of_strangers_is_background() {
+        let mut lines = Vec::new();
+        for ip in ["1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4"] {
+            lines.extend(burst("web", 10, ip));
+        }
+        // one of them gets in, and stays an incident of its own
+        lines.push(
+            "Mar 10 10:05:00 web sshd[8]: Accepted password for root from 4.4.4.4 port 1 ssh2"
+                .into(),
+        );
+        let found = incidents(&lines);
+        assert_eq!(found.len(), 2);
+        assert!(!found[0].background && found[0].title.starts_with("account compromise"));
+        assert!(found[1].background);
+        assert_eq!(found[1].source_ips.len(), 3);
+        assert!(found[1].score <= BACKGROUND_SCORE);
+        assert_eq!(found[1].severity, Severity::Medium);
     }
 
     #[test]
