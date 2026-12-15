@@ -69,7 +69,7 @@ all rules live in `src/detect/`. each one has a name, a severity, an att&ck stag
 
 two findings belong to the same incident when they happen close together and share a host, or a source address.
 
-one exception, learned from real logs: a server on the internet is guessed at by hundreds of strangers a day. when three or more strangers **only guessed** on the same host and day, they become one **background** incident instead of hundreds of attacks. it is at most medium and never scores above 30. if one of them gets in, that becomes an incident of its own.
+one exception, learned from real logs: a server on the internet is guessed at by hundreds of strangers a day. when three or more strangers **only guessed** on the same host and day, they become one **background** incident instead of hundreds of attacks. it is at most medium and never scores above 30. one or two strangers stay incidents of their own, but they are at most medium too, since nobody got in. if one of them gets in, that becomes a real incident.
 
 | without this | with this |
 | :-- | :-- |

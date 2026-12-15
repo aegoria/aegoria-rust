@@ -103,7 +103,12 @@ pub fn group(findings: &[Finding]) -> Vec<Incident> {
     }
     for ((host, day), crowd) in crowds {
         if crowd.len() < BACKGROUND_FROM {
-            incidents.extend(crowd.into_iter().map(|g| build(g)));
+            // too few to be background, but still nobody got in: never more than medium
+            incidents.extend(crowd.into_iter().map(|g| {
+                let mut incident = build(g);
+                incident.severity = incident.severity.min(Severity::Medium);
+                incident
+            }));
         } else {
             incidents.push(background(host, &day, &crowd));
         }
@@ -273,7 +278,12 @@ mod tests {
         let mut lines = burst("web", 10, "9.9.9.9");
         lines.extend(burst("web", 10, "7.7.7.7"));
         lines.push("Mar 10 10:20:00 web nmap[9]: Starting Nmap scan".into());
-        assert_eq!(incidents(&lines).len(), 3);
+        let found = incidents(&lines);
+        assert_eq!(found.len(), 3);
+        // a stranger who only guessed is never more than medium, however hard they tried
+        for stranger in found.iter().filter(|i| !i.source_ips.is_empty()) {
+            assert!(stranger.severity <= Severity::Medium, "{}", stranger.title);
+        }
     }
 
     #[test]
