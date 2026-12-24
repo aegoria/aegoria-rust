@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 5 * * 1"
 
 permissions:
   contents: read
@@ -23,6 +25,14 @@ jobs:
       - run: cargo test --locked
       - name: sample logs match their generator
         run: python3 scripts/generate_testdata.py && git diff --exit-code testdata
+  # crates with known problems. also asked every monday, because they are found in versions we already have
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
   image:
     runs-on: ubuntu-latest
     steps:
