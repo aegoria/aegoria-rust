@@ -57,6 +57,7 @@ pub async fn docs() -> Json<Value> {
 }
 
 pub async fn post_scan(State(state): State<AppState>) -> Result<Json<Value>, Failure> {
+    let _one_at_a_time = state.scanning.lock().await;
     let started = Instant::now();
     let config = state.config.clone();
     let intel = state.intel.clone();

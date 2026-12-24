@@ -98,7 +98,7 @@ fn print_report(paths: &[PathBuf], summary: bool, year: Option<i32>) -> anyhow::
         }
     }
     let files = sources.len();
-    let config = Config::from_env();
+    let config = Config::from_env()?;
     let intel = IntelEngine::with_list(config.intel_file.as_deref().map(Path::new))?;
     let mut events = engine::merge(sources);
     let report = engine::analyze(&mut events, &intel, started);

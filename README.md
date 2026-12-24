@@ -106,8 +106,19 @@ the simulator only writes text to the two files, it does not attack anything. th
 | `AEGORIA_PORT` | `3000` | |
 | `AEGORIA_MAX_SCAN_LINES` | `20000` | newest lines read per file, 0 for all |
 | `AEGORIA_INTEL_FILE` | none | list of bad addresses, see [intel.example.txt](intel.example.txt) |
+| `AEGORIA_SERVICE_TOKEN` | none | what callers have to send, at least 16 characters |
 
-the api has no login, which is why it only listens on localhost. do not expose it.
+### who can call it
+
+out of the box, only programs on the same machine. a web page in that machine's browser does not count as one: requests that carry a foreign `Origin` or `Host` are refused.
+
+to let other machines or containers in, set `AEGORIA_SERVICE_TOKEN` to a long random value, the same one for the engine, the ai service and the dashboard. from then on everything but `/health` needs it:
+
+```bash
+curl -H "Authorization: Bearer $AEGORIA_SERVICE_TOKEN" http://127.0.0.1:3000/incidents
+```
+
+without a token the engine refuses to listen on anything but localhost, and says why.
 
 only documentation ranges are listed out of the box, because the sample logs use them. for real use, point `AEGORIA_INTEL_FILE` at a blocklist you trust. most public ones load without changes.
 

@@ -14,12 +14,25 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 fn app(dir: &Path) -> axum::Router {
+    app_with_token(dir, None)
+}
+
+fn app_with_token(dir: &Path, token: Option<&str>) -> axum::Router {
     let config = Config {
         syslog_path: dir.join("syslog").display().to_string(),
         authlog_path: dir.join("auth.log").display().to_string(),
+        service_token: token.map(String::from),
         ..Config::default()
     };
     router(AppState::new(config).unwrap())
+}
+
+async fn status(app: &axum::Router, method: &str, path: &str, headers: &[(&str, &str)]) -> u16 {
+    let mut request = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    app.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status().as_u16()
 }
 
 async fn call(app: &axum::Router, method: &str, path: &str) -> (StatusCode, Value) {
@@ -51,6 +64,56 @@ async fn scan_then_read() {
     assert_eq!(report["detected_threats"]["failed_login_bursts"], 1);
     let (_, incidents) = call(&app, "GET", "/incidents").await;
     assert_eq!(incidents[0]["source_ips"][0], "9.9.9.9");
+}
+
+#[tokio::test]
+async fn a_web_page_cannot_use_an_engine_without_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("auth.log"), failures(8)).unwrap();
+    let app = app(dir.path());
+    // a page on another site can make a browser send this
+    let page = [("host", "127.0.0.1:3000"), ("origin", "https://evil.example")];
+    assert_eq!(status(&app, "POST", "/scan", &page).await, 403);
+    assert_eq!(status(&app, "POST", "/stream/stop", &page).await, 403);
+    // and one that points its own name at this machine could read the answer
+    assert_eq!(status(&app, "GET", "/docs", &[("host", "evil.example:3000")]).await, 403);
+
+    assert_eq!(status(&app, "POST", "/scan", &[("host", "localhost:3000")]).await, 200);
+    assert_eq!(status(&app, "GET", "/report", &[("host", "[::1]:3000")]).await, 200);
+}
+
+#[tokio::test]
+async fn with_a_token_nothing_but_health_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_token(dir.path(), Some("0123456789abcdef"));
+    let paths = [
+        ("POST", "/scan"),
+        ("GET", "/docs"),
+        ("GET", "/report"),
+        ("GET", "/incidents"),
+        ("GET", "/findings"),
+        ("GET", "/timeline"),
+        ("POST", "/stream/start"),
+        ("POST", "/stream/stop"),
+        ("GET", "/stream/status"),
+        ("GET", "/no/such/path"),
+    ];
+    for (method, path) in paths {
+        for sent in
+            ["", "Bearer", "Bearer 0123456789abcde", "Bearer 0123456789abcdef0", "0123456789abcdef"]
+        {
+            assert_eq!(
+                status(&app, method, path, &[("authorization", sent)]).await,
+                401,
+                "{path} {sent}"
+            );
+        }
+        assert_eq!(status(&app, method, path, &[]).await, 401, "{path}");
+    }
+    assert_eq!(status(&app, "GET", "/health", &[]).await, 200);
+    // from another container, where the name is not localhost
+    let ours = [("authorization", "Bearer 0123456789abcdef"), ("host", "engine:3000")];
+    assert_eq!(status(&app, "GET", "/docs", &ours).await, 200);
 }
 
 #[tokio::test]

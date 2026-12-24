@@ -107,6 +107,8 @@ the stream follows the files as they grow, survives log rotation, and keeps the 
 | get | `/incidents`, `/findings`, `/timeline` | parts of it |
 | post | `/stream/start`, `/stream/stop` | follow the logs live |
 
+only programs on the same machine get an answer. when the engine runs somewhere else, it and everyone who calls it share a secret, `AEGORIA_SERVICE_TOKEN`.
+
 ## 10. explaining it in one minute
 
 1. logs are long and messy. an attack is a few lines spread over hours.
