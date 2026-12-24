@@ -1,12 +1,16 @@
 use std::fs::{File, Metadata};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc;
 use tokio::time::{Duration, interval};
 use tracing::{info, warn};
 
+use crate::collector::read_line;
+
 const POLL_INTERVAL_MS: u64 = 500;
+// lines handed out at once. whatever is behind them waits in the file, not in memory
+const BATCH: usize = 1_000;
 
 // follows one log file the way `tail -F` does: survives rotation, truncation and files that do not
 // exist yet, and never hands out half a line
@@ -46,11 +50,14 @@ impl LogTail {
         Ok(())
     }
 
-    // complete lines added since the last call
+    // complete lines added since the last call, at most one batch of them
     pub fn read_new(&mut self) -> Vec<String> {
         let mut lines = Vec::new();
         // finish the old file before switching, its last lines may have landed just before rotation
         self.drain(&mut lines);
+        if lines.len() == BATCH {
+            return lines;
+        }
         match std::fs::metadata(&self.path) {
             Ok(now) if self.reader.is_none() || self.was_replaced(&now) => {
                 if let Err(e) = self.open() {
@@ -70,13 +77,13 @@ impl LogTail {
 
     fn drain(&mut self, lines: &mut Vec<String>) {
         let Some(reader) = self.reader.as_mut() else { return };
-        loop {
-            match reader.read_until(b'\n', &mut self.partial) {
-                Ok(0) => break,
-                Ok(n) => {
-                    self.position += n as u64;
-                    // no newline yet: the writer is mid line, keep it for the next round
-                    if !self.partial.ends_with(b"\n") {
+        while lines.len() < BATCH {
+            match read_line(reader, &mut self.partial) {
+                Ok((0, _)) => break,
+                Ok((read, complete)) => {
+                    self.position += read;
+                    // the writer is mid line, keep what there is for the next round
+                    if !complete {
                         break;
                     }
                     let line = String::from_utf8_lossy(&self.partial).trim().to_string();
@@ -112,11 +119,15 @@ pub fn spawn_watcher(path: &Path, tx: mpsc::Sender<String>) -> tokio::task::Join
     tokio::spawn(async move {
         let mut tick = interval(Duration::from_millis(POLL_INTERVAL_MS));
         loop {
-            tick.tick().await;
-            for line in tail.read_new() {
+            let lines = tail.read_new();
+            let more = lines.len() == BATCH;
+            for line in lines {
                 if tx.send(line).await.is_err() {
                     return;
                 }
+            }
+            if !more {
+                tick.tick().await;
             }
         }
     })
@@ -160,6 +171,20 @@ mod tests {
 
         std::fs::write(&path, "tiny\n").unwrap();
         assert_eq!(tail.read_new(), ["tiny"]);
+    }
+
+    #[test]
+    fn a_burst_is_handed_out_in_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.log");
+        append(&path, "old\n");
+        let mut tail = LogTail::from_end(&path);
+        append(&path, &"x\n".repeat(BATCH + 1));
+        std::fs::rename(&path, dir.path().join("a.log.1")).unwrap();
+        append(&path, "new file\n");
+        assert_eq!(tail.read_new().len(), BATCH);
+        // the rest of the old file still comes before the new one
+        assert_eq!(tail.read_new(), ["x", "new file"]);
     }
 
     #[test]

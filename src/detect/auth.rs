@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 
-use super::finding::{Finding, Rule, list, unique};
+use super::finding::{Finding, Rule, capped, list, unique};
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 use crate::threat_intel::ip_reputation::LISTED_TAG;
 
-const BURST_ATTEMPTS: u32 = 5;
+const BURST_ATTEMPTS: u64 = 5;
 const SLOW_ATTEMPTS: u32 = 15;
 const SPRAY_USERS: usize = 4;
 const UNKNOWN_USERS: usize = 3;
@@ -142,7 +142,7 @@ fn find_attacks<'a>(events: &[&'a TelemetryEvent]) -> Vec<Attack<'a>> {
             }
         }
         // spaced out to stay under the burst threshold, but still adding up
-        if quiet.iter().map(|e| e.repeat_count).sum::<u32>() >= SLOW_ATTEMPTS {
+        if capped(quiet.iter().map(|e| e.repeat_count)) >= SLOW_ATTEMPTS {
             let end = quiet[quiet.len() - 1].timestamp;
             attacks.push(attack(ip, &quiet, end, true));
         }
@@ -162,9 +162,9 @@ fn burst_start(session: &[&TelemetryEvent]) -> Option<DateTime<Utc>> {
     let mut start = 0;
     let mut attempts = 0;
     for event in session {
-        attempts += event.repeat_count;
+        attempts += u64::from(event.repeat_count);
         while event.timestamp - session[start].timestamp > burst_window() {
-            attempts -= session[start].repeat_count;
+            attempts -= u64::from(session[start].repeat_count);
             start += 1;
         }
         if attempts >= BURST_ATTEMPTS {
@@ -182,7 +182,7 @@ fn attack<'a>(
 ) -> Attack<'a> {
     let users: BTreeSet<&str> = failures.iter().filter_map(|e| e.username.as_deref()).collect();
     let hosts: BTreeSet<&str> = failures.iter().map(|e| e.hostname.as_str()).collect();
-    let attempts: u32 = failures.iter().map(|e| e.repeat_count).sum();
+    let attempts = capped(failures.iter().map(|e| e.repeat_count));
     let (rule, verb) = match (slow, users.len() >= SPRAY_USERS) {
         (true, _) => (&SLOW_BRUTE_FORCE, "slow brute force"),
         (false, true) => (&SPRAYING, "password spraying"),

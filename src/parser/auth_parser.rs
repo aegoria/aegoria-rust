@@ -3,6 +3,7 @@ use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent}
 
 use super::Parser;
 use super::header::parse_header;
+use crate::utils::text::address;
 
 // auth log parser for ssh, sudo, su and pam events
 pub struct AuthParser {
@@ -136,7 +137,7 @@ fn classify(process: &str, message: &str) -> Option<AuthInfo> {
         return Some(AuthInfo {
             outcome: Some(Outcome::Failure),
             username: field(message, " user="),
-            source_ip: field(message, "rhost="),
+            source_ip: field(message, "rhost=").and_then(|host| address(&host)),
             technique: Some("T1110"),
             ..AuthInfo::new(EventType::Authentication, Severity::High)
         });
@@ -199,7 +200,7 @@ fn parse_remote(message: &str, before_user: &str) -> Remote {
     let (user, tail) = rest.rsplit_once(" from ").unwrap_or((rest, ""));
     let user = user.strip_prefix("invalid user ").unwrap_or(user).trim();
     let mut words = tail.split_whitespace();
-    let ip = words.next().map(String::from);
+    let ip = words.next().and_then(address);
     let port = match words.next() {
         Some("port") => words.next().and_then(|p| p.trim_end_matches(':').parse().ok()),
         _ => None,

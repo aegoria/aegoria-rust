@@ -110,6 +110,7 @@ order matters in every rule. someone who logs in and then mistypes a password is
 
 - the api only listens on localhost, since it has no login
 - the simulator only writes text, it never attacks anything
+- log lines are written by strangers, so the engine does not trust them: terminal codes and invisible characters are written out instead of passed on, lines are cut at 64 kb, and a forged repeat count cannot hide an attack
 
 ## development
 

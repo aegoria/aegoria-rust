@@ -70,7 +70,7 @@ impl Rule {
             source_ip: source_ip.map(String::from),
             first_seen: first,
             last_seen: last,
-            count: evidence.iter().map(|e| e.repeat_count).sum(),
+            count: capped(evidence.iter().map(|e| e.repeat_count)),
             event_ids: evidence.iter().take(MAX_EVIDENCE).map(|e| e.id).collect(),
             recommendation: self.recommendation.into(),
         }
@@ -79,6 +79,12 @@ impl Rule {
 
 pub fn stable_id(parts: &[&str]) -> String {
     Uuid::new_v5(&Uuid::NAMESPACE_OID, parts.join("\u{1f}").as_bytes()).to_string()
+}
+
+// a sum that stops at what a signed 32 bit column can hold. a forged "message repeated 4000000000
+// times" must not wrap it around to a harmless number
+pub fn capped(counts: impl Iterator<Item = u32>) -> u32 {
+    counts.map(u64::from).sum::<u64>().min(i32::MAX as u64) as u32
 }
 
 // "once", "4 times"

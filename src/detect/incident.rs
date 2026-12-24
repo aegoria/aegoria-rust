@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::finding::{Finding, list, stable_id, unique};
+use super::finding::{Finding, capped, list, stable_id, unique};
 use super::mitre::tactic_rank;
 use crate::core::telemetry_event::Severity;
 
@@ -149,7 +149,7 @@ fn build(findings: &[&Finding]) -> Incident {
         techniques: unique(ordered.iter().map(|f| f.technique.as_str())),
         first_seen: first.first_seen,
         last_seen: ordered.iter().map(|f| f.last_seen).max().unwrap_or(first.last_seen),
-        event_count: ordered.iter().map(|f| f.count).sum(),
+        event_count: capped(ordered.iter().map(|f| f.count)),
         finding_ids: ordered.iter().map(|f| f.id.clone()).collect(),
         hosts,
         source_ips,
@@ -162,7 +162,7 @@ fn build(findings: &[&Finding]) -> Incident {
 fn background(host: &str, day: &str, crowd: &[&Vec<&Finding>]) -> Incident {
     let findings: Vec<&Finding> = crowd.iter().flat_map(|g| g.iter().copied()).collect();
     let mut incident = build(&findings);
-    let attempts: u32 = findings.iter().map(|f| f.count).sum();
+    let attempts = capped(findings.iter().map(|f| f.count));
     incident.id = stable_id(&["background", host, day]);
     incident.title = format!(
         "background guessing on {host}: {} addresses, nobody got in",

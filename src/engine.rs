@@ -45,6 +45,7 @@ impl LineParser {
             n => Uuid::new_v5(&base, &n.to_be_bytes()),
         };
         *repeat += 1;
+        event.make_safe();
         Some(event)
     }
 

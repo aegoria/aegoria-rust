@@ -3,6 +3,7 @@ use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent}
 
 use super::Parser;
 use super::header::parse_header;
+use crate::utils::text::address;
 
 // generic syslog parser, the fallback for anything the auth parser does not recognize
 pub struct LogParser {
@@ -72,11 +73,11 @@ fn parse_firewall(message: &str) -> Option<Packet> {
             .filter(|value| !value.is_empty())
             .map(String::from)
     };
-    let source = field("SRC=")?;
+    let source = address(&field("SRC=")?)?;
     let upper = message.to_ascii_uppercase();
     Some(Packet {
         source,
-        destination: field("DST="),
+        destination: field("DST=").and_then(|to| address(&to)),
         port: field("DPT=").and_then(|p| p.parse().ok()),
         protocol: field("PROTO=").map(|p| p.to_ascii_lowercase()),
         blocked: ["BLOCK", "DROP", "REJECT", "DENY"].iter().any(|w| upper.contains(w)),

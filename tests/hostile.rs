@@ -1,0 +1,99 @@
+// attackers write part of every log. nothing in a line may stop the engine or act on whoever reads it
+
+use std::io::Write;
+use std::time::Instant;
+
+use aegoria_rust::collector::{MAX_LINE, read_tail};
+use aegoria_rust::engine;
+use aegoria_rust::reports::report_builder::SecurityReport;
+use aegoria_rust::streaming::log_watcher::LogTail;
+use aegoria_rust::threat_intel::intel_engine::IntelEngine;
+
+fn report(lines: &[&str]) -> SecurityReport {
+    let mut events = engine::parse_lines(lines.iter().copied(), "test");
+    engine::analyze(&mut events, &IntelEngine::new(), Instant::now())
+}
+
+#[test]
+fn huge_repeat_counts_do_not_hide_a_brute_force() {
+    // anyone with a shell can write this with logger. two of them added up to almost nothing
+    let folded = |n: u32| {
+        format!(
+            "Mar 10 10:00:00 web sshd[5]: message repeated {n} times: [ Failed password for root from 9.9.9.9 port 22 ssh2]"
+        )
+    };
+    let (half, rest) = (folded(u32::MAX), folded(5));
+    let report = report(&[&half, &rest]);
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].rule, "brute_force");
+    // where the database stops counting
+    assert_eq!(report.findings[0].count, i32::MAX as u32);
+    assert_eq!(report.incidents[0].event_count, i32::MAX as u32);
+}
+
+#[test]
+fn terminal_and_text_direction_codes_are_replaced() {
+    let line = "Mar 10 10:00:00 web sshd[5]: Failed password for \u{1b}]0;owned\u{7}\u{1b}[2J\u{202e}toor from 9.9.9.9 port 22 ssh2";
+    let report = report(&[line; 6]);
+    let text = serde_json::to_string(&report).unwrap();
+    for hidden in ["\\u001b", "\\u0007", "\u{202e}", "\u{9b}"] {
+        assert!(!text.contains(hidden), "{hidden:?} is still in the report");
+    }
+    assert!(report.findings[0].description.contains("toor"));
+}
+
+#[test]
+fn a_line_without_an_end_does_not_fill_the_memory() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let endless = vec![b'a'; MAX_LINE * 3];
+    file.write_all(b"first\n").unwrap();
+    let mut tail = LogTail::from_end(file.path());
+    file.write_all(&endless).unwrap();
+    file.write_all(b"\nlast\n").unwrap();
+
+    for lines in [read_tail(file.path(), 0).unwrap()[1..].to_vec(), tail.read_new()] {
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].len(), MAX_LINE);
+        assert_eq!(lines[1], "last");
+    }
+}
+
+#[test]
+fn odd_lines_never_panic() {
+    let pieces = [
+        "",
+        " ",
+        "\0",
+        "Mar 10 10:00:00",
+        "2026-03-10T10:00:00Z",
+        "host",
+        "sshd[",
+        "sshd[99999999999]:",
+        "sudo:",
+        "su:",
+        "COMMAND=",
+        "USER=",
+        " : ",
+        "message repeated 0 times: [",
+        "]",
+        "Failed password for ",
+        " from ",
+        "Accepted password for",
+        "(root) CMD (",
+        "SRC= DPT=99999999",
+        "\u{1f525}",
+        "\u{e9}",
+        "<34>1 ",
+        "[a@1 b=\"]\"]",
+        "\\",
+    ];
+    // every ordered choice of three pieces, joined in two ways
+    for a in pieces {
+        let lines: Vec<String> = pieces
+            .iter()
+            .flat_map(|b| pieces.iter().map(move |c| (b, c)))
+            .flat_map(|(b, c)| [format!("{a} {b} {c}"), format!("Mar 10 10:00:00 web {a}{b}{c}")])
+            .collect();
+        report(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}

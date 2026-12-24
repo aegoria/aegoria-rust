@@ -20,9 +20,29 @@ use super::log_watcher;
 const BATCH_SIZE: usize = 500;
 const BATCH_TIMEOUT: Duration = Duration::from_millis(1000);
 // routine events only matter for context, anything louder is kept as long as possible so that a
-// slow attack stays visible from its first step
-const MAX_QUIET: usize = 5_000;
-const MAX_LOUD: usize = 20_000;
+// slow attack stays visible from its first step. a flood of very long lines fills them sooner
+const QUIET: Room = Room { events: 5_000, bytes: 16 * 1024 * 1024 };
+const LOUD: Room = Room { events: 20_000, bytes: 64 * 1024 * 1024 };
+
+#[derive(Clone, Copy)]
+struct Room {
+    events: usize,
+    bytes: usize,
+}
+
+impl Room {
+    // false from the first event on that does not fit
+    fn admit(&mut self, event: &TelemetryEvent) -> bool {
+        let command = event.command.as_ref().map_or(0, String::len);
+        let size = event.raw_log.len() + event.message.len() + command;
+        let fits = self.events > 0 && self.bytes >= size;
+        *self = match fits {
+            true => Room { events: self.events - 1, bytes: self.bytes - size },
+            false => Room { events: 0, bytes: 0 },
+        };
+        fits
+    }
+}
 
 #[derive(Default)]
 pub struct StreamState {
@@ -48,7 +68,7 @@ impl StreamState {
         if self.is_running() {
             return false;
         }
-        let (tx, rx) = mpsc::channel::<String>(4096);
+        let (tx, rx) = mpsc::channel::<String>(1_000);
         for path in paths {
             self.tasks.push(log_watcher::spawn_watcher(path, tx.clone()));
         }
@@ -110,19 +130,19 @@ impl Window {
     }
 
     fn trim(&mut self) {
-        let quiet = self.events.iter().filter(|e| e.severity == Severity::Info).count();
-        let mut drop_quiet = quiet.saturating_sub(MAX_QUIET);
-        let mut drop_loud = (self.events.len() - quiet).saturating_sub(MAX_LOUD);
-        if drop_quiet == 0 && drop_loud == 0 {
+        let (mut quiet, mut loud) = (QUIET, LOUD);
+        // from the newest back, so what does not fit is the oldest
+        let fits: Vec<bool> = self
+            .events
+            .iter()
+            .rev()
+            .map(|e| if e.severity == Severity::Info { &mut quiet } else { &mut loud }.admit(e))
+            .collect();
+        if fits.iter().all(|fits| *fits) {
             return;
         }
-        // oldest first
-        self.events.retain(|e| {
-            let left = if e.severity == Severity::Info { &mut drop_quiet } else { &mut drop_loud };
-            let keep = *left == 0;
-            *left = left.saturating_sub(1);
-            keep
-        });
+        let mut fits = fits.into_iter().rev();
+        self.events.retain(|_| fits.next().unwrap_or(false));
         let live: HashSet<Uuid> = self.events.iter().map(|e| e.id).collect();
         self.parser.retain(&live);
     }
@@ -179,11 +199,23 @@ mod tests {
         let intel = IntelEngine::new();
         let mut window = Window::new();
         window.update(&(0..6).map(fail).collect::<Vec<_>>(), &intel);
-        let noise: Vec<String> = (0..MAX_QUIET + 500)
+        let noise: Vec<String> = (0..QUIET.events + 500)
             .map(|i| format!("Mar 10 11:00:00 web cron[{i}]: job completed"))
             .collect();
         let report = window.update(&noise, &intel).unwrap();
-        assert_eq!(report.events_processed, MAX_QUIET + 6);
+        assert_eq!(report.events_processed, QUIET.events + 6);
         assert_eq!(report.incidents.len(), 1);
+    }
+
+    #[test]
+    fn long_lines_fill_the_window_sooner() {
+        let mut window = Window::new();
+        let long: Vec<String> = (0..300)
+            .map(|i| format!("Mar 10 11:00:00 web app[{i}]: {}", "a".repeat(60_000)))
+            .collect();
+        window.update(&long, &IntelEngine::new());
+        assert!(window.events.len() < 280, "{} events kept", window.events.len());
+        // the newest ones
+        assert_eq!(window.events.last().unwrap().process_id, Some(299));
     }
 }
