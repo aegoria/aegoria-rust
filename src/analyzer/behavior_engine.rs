@@ -1,4 +1,4 @@
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::core::telemetry_event::{EventType, TelemetryEvent};
 use crate::detect::{self, finding::Finding, incident, tools};
@@ -6,6 +6,10 @@ use crate::detect::{self, finding::Finding, incident, tools};
 use super::{AnalysisResult, Analyzer};
 
 pub struct BehaviorEngine;
+
+// a real log of two weeks had fewer than a thousand. more than this means somebody is filling the
+// log with made up names, and the report still has to stay small enough to be read and stored
+const MAX_FINDINGS: usize = 2_000;
 
 const LOGIN_ATTACKS: &[&str] = &["brute_force", "password_spraying", "slow_brute_force"];
 const NETWORK: &[&str] = &["port_scan", "suspicious_port"];
@@ -18,7 +22,14 @@ const SEQUENCES: &[&str] = &[
 
 impl Analyzer for BehaviorEngine {
     fn analyze(&self, events: &[TelemetryEvent]) -> AnalysisResult {
-        let findings = detect::detect(events);
+        let mut findings = detect::detect(events);
+        let findings_left_out = findings.len().saturating_sub(MAX_FINDINGS);
+        if findings_left_out > 0 {
+            warn!("too many findings, the {findings_left_out} least severe ones are left out");
+            findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
+            findings.truncate(MAX_FINDINGS);
+            findings.sort_by_key(|f| f.first_seen);
+        }
         let incidents = incident::group(&findings);
         info!(
             "analyzed {} events: {} findings, {} incidents",
@@ -42,6 +53,7 @@ impl Analyzer for BehaviorEngine {
             network_anomalies: titles(&mut of(NETWORK)),
             correlation_findings: titles(&mut of(SEQUENCES)),
             findings,
+            findings_left_out,
             incidents,
         }
     }

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
@@ -5,10 +6,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
+use crate::utils::text::cut;
 
 // the ai service and the dashboard accept at most this many
 pub const MAX_EVENTS: usize = 20_000;
-const MAX_RAW_CHARS: usize = 1_000;
+// the dashboard refuses reports over 32 mb. twenty thousand ordinary events take about 14, but
+// somebody filling the log with long lines must not keep the rest from arriving
+const MAX_JSON: usize = 16 * 1024 * 1024;
+const MAX_COMMAND: usize = 1_000;
 
 // everything downstream services need, so they never have to guess from the description
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,12 +65,12 @@ impl TimelineEvent {
             port: e.network_port,
             process_name: e.process_name.clone(),
             process_id: e.process_id,
-            command: e.command.clone(),
+            command: e.command.as_deref().map(|c| cut(c, MAX_COMMAND).to_string()),
             outcome: e.outcome,
             mitre_technique: e.mitre_technique.clone(),
             threat_tags: e.threat_tags.clone(),
             repeat_count: e.repeat_count,
-            raw_log: e.raw_log.chars().take(MAX_RAW_CHARS).collect(),
+            raw_log: e.raw_log.clone(),
         }
     }
 }
@@ -89,18 +94,25 @@ impl AttackTimeline {
                 e.severity != Severity::Info || evidence.contains(&e.id) || e.is_successful_login()
             })
             .collect();
+        // logins that worked first (they are few, and a crowd of failed ones would push them out),
+        // then evidence, then the loudest, then the newest
+        let rank = |e: &&TelemetryEvent| {
+            Reverse((e.is_successful_login(), evidence.contains(&e.id), e.severity, e.timestamp))
+        };
         if kept.len() > MAX_EVENTS {
-            // logins that worked first (they are few, and a crowd of failed ones would push them
-            // out), then evidence, then the loudest, then the newest
-            kept.sort_by_key(|e| {
-                std::cmp::Reverse((
-                    e.is_successful_login(),
-                    evidence.contains(&e.id),
-                    e.severity,
-                    e.timestamp,
-                ))
-            });
+            kept.sort_by_key(rank);
             kept.truncate(MAX_EVENTS);
+        }
+        let size =
+            |e: &&TelemetryEvent| serde_json::to_vec(&TimelineEvent::new(e)).map_or(0, |j| j.len());
+        if kept.iter().map(size).sum::<usize>() > MAX_JSON {
+            kept.sort_by_key(rank);
+            let mut total = 0;
+            let fits = kept.iter().take_while(|e| {
+                total += size(e);
+                total <= MAX_JSON
+            });
+            kept.truncate(fits.count());
         }
         kept.sort_by_key(|e| e.timestamp);
         Self { events: kept.into_iter().map(TimelineEvent::new).collect() }
@@ -142,8 +154,8 @@ fn describe_event(event: &TelemetryEvent) -> String {
             None => format!("{process}: {}", event.message),
         },
     };
-    let text: String = text.chars().take(300).collect();
-    if event.repeat_count > 1 { format!("{text} (x{})", event.repeat_count) } else { text }
+    let text = cut(&text, 300);
+    if event.repeat_count > 1 { format!("{text} (x{})", event.repeat_count) } else { text.into() }
 }
 
 #[cfg(test)]

@@ -97,3 +97,37 @@ fn odd_lines_never_panic() {
         report(&lines.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn a_flood_of_made_up_names_stays_quick_and_small() {
+    let stamp = |i: usize| format!("Mar 10 10:{:02}:{:02}", i / 600 % 60, i / 10 % 60);
+    let attack = (0..8).map(|i| {
+        format!("{} web sshd[{i}]: Failed password for root from 9.9.9.9 port 1 ssh2", stamp(i))
+    });
+    let login = "Mar 10 10:00:05 web sshd[9]: Accepted password for root from 9.9.9.9 port 1 ssh2"
+        .to_string();
+    let flood = (0..20_000).map(|i| format!("{} web sudo: x{i} : user NOT in sudoers ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/id", stamp(i)));
+    let lines: Vec<String> = attack.chain([login]).chain(flood).collect();
+
+    let started = Instant::now();
+    let report = report(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+    // when every pair of findings was compared, this took over a minute in a debug build
+    assert!(started.elapsed().as_secs() < 15, "{:?}", started.elapsed());
+    assert!(report.findings.len() <= 2_000);
+    assert_eq!(report.findings_left_out, 18_002);
+    assert!(report.findings.iter().any(|f| f.rule == "login_after_brute_force"));
+}
+
+#[test]
+fn a_report_stays_below_what_the_dashboard_accepts() {
+    // quotes take twice their size in json
+    let quotes = "\"".repeat(1_100);
+    let lines: Vec<String> = (0..6_000)
+        .map(|i| {
+            format!("Mar 10 10:{:02}:{:02} web sudo: x{i} : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/etc/shadow {quotes}", i / 60 % 60, i % 60)
+        })
+        .collect();
+    let report = report(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+    let size = serde_json::to_vec(&report).unwrap().len() / 1024 / 1024;
+    assert!((15..24).contains(&size), "{size} mb");
+}

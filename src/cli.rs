@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -123,6 +124,10 @@ fn print_summary(report: &SecurityReport) {
     if report.incidents.is_empty() {
         println!("no incidents found");
     }
+    if report.findings_left_out > 0 {
+        println!("{} less severe findings are not shown\n", report.findings_left_out);
+    }
+    let findings: HashMap<&str, _> = report.findings.iter().map(|f| (f.id.as_str(), f)).collect();
     for incident in &report.incidents {
         let severity = format!("{:?}", incident.severity).to_lowercase();
         println!("[{severity}] {} (score {})", incident.title, incident.score);
@@ -132,7 +137,7 @@ fn print_summary(report: &SecurityReport) {
             incident.last_seen.format("%H:%M")
         );
         println!("  stages: {}", incident.tactics.join(" > "));
-        for finding in report.findings.iter().filter(|f| incident.finding_ids.contains(&f.id)) {
+        for finding in incident.finding_ids.iter().filter_map(|id| findings.get(id.as_str())) {
             println!(
                 "  - {} {} ({})",
                 finding.first_seen.format("%H:%M:%S"),

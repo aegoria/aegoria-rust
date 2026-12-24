@@ -16,6 +16,7 @@ pub struct AnalysisResult {
     pub network_anomalies: Vec<String>,
     pub correlation_findings: Vec<String>,
     pub findings: Vec<Finding>,
+    pub findings_left_out: usize,
     pub incidents: Vec<Incident>,
 }
 

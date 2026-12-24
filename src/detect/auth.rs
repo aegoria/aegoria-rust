@@ -1,6 +1,6 @@
 // login and privilege rules. the order of events matters in all of them
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -228,39 +228,36 @@ fn enumeration(events: &[&TelemetryEvent]) -> Vec<Finding> {
     findings
 }
 
-// a session that should not be trusted
-struct Session<'a> {
-    host: &'a str,
-    user: &'a str,
-    ip: &'a str,
-    at: DateTime<Utc>,
-}
+// sessions that should not be trusted: host and account, then when and from where, in time order
+type Sessions<'a> = HashMap<(&'a str, &'a str), Vec<(DateTime<Utc>, &'a str)>>;
 
 fn suspicious_logins<'a>(
     events: &[&'a TelemetryEvent],
     attacks: &[Attack<'a>],
-) -> (Vec<Finding>, Vec<Session<'a>>) {
+) -> (Vec<Finding>, Sessions<'a>) {
+    let mut by_ip: HashMap<&str, Vec<&Attack>> = HashMap::new();
+    for attack in attacks {
+        by_ip.entry(attack.ip).or_default().push(attack);
+    }
     let mut findings = Vec::new();
-    let mut sessions: Vec<Session> = Vec::new();
+    let mut sessions = Sessions::new();
+    let mut known = HashSet::new();
 
     for &event in events.iter().filter(|e| e.is_successful_login()) {
         let (Some(ip), Some(user)) = (event.source_ip.as_deref(), event.username.as_deref()) else {
             continue;
         };
         // the attack has to come first. a user who mistypes a password later is not an intruder
-        let attack = attacks.iter().find(|a| {
-            a.ip == ip
-                && event.timestamp >= a.established
-                && event.timestamp - a.end <= follow_up_window()
+        let attack = by_ip.get(ip).into_iter().flatten().find(|a| {
+            event.timestamp >= a.established && event.timestamp - a.end <= follow_up_window()
         });
         let listed = event.threat_tags.iter().any(|t| t.starts_with(LISTED_TAG));
         if attack.is_none() && !listed {
             continue;
         }
-        let known =
-            sessions.iter().any(|s| s.host == event.hostname && s.user == user && s.ip == ip);
-        sessions.push(Session { host: &event.hostname, user, ip, at: event.timestamp });
-        if known {
+        let account = (event.hostname.as_str(), user);
+        sessions.entry(account).or_default().push((event.timestamp, ip));
+        if !known.insert((account, ip)) {
             continue;
         }
         findings.push(match attack {
@@ -286,29 +283,35 @@ fn suspicious_logins<'a>(
 fn escalations(
     events: &[&TelemetryEvent],
     attacks: &[Attack],
-    sessions: &[Session],
+    sessions: &Sessions,
 ) -> Vec<Finding> {
+    let mut by_user: HashMap<&str, Vec<&Attack>> = HashMap::new();
+    for attack in attacks {
+        for user in &attack.users {
+            by_user.entry(user).or_default().push(attack);
+        }
+    }
     // one finding per account and cause, with every command as evidence
     let mut grouped: BTreeMap<(bool, &str, &str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
     for &event in events.iter().filter(|e| {
         e.event_type == EventType::PrivilegeEscalation && e.outcome != Some(Outcome::Failure)
     }) {
-        let Some(user) = event.username.as_deref() else { continue };
-        let within = |since: DateTime<Utc>| {
-            let gap = event.timestamp - since;
-            gap >= Duration::zero() && gap <= follow_up_window()
+        let (Some(user), host) = (event.username.as_deref(), event.hostname.as_str()) else {
+            continue;
         };
-        if let Some(s) =
-            sessions.iter().find(|s| s.host == event.hostname && s.user == user && within(s.at))
-        {
-            grouped.entry((true, s.host, s.user, s.ip)).or_default().push(event);
-        } else if let Some(a) = attacks.iter().find(|a| {
-            a.users.contains(user)
-                && a.hosts.contains(event.hostname.as_str())
-                && event.timestamp >= a.established
+        let earliest = event.timestamp - follow_up_window();
+        let session = sessions.get(&(host, user)).and_then(|opened| {
+            let recent = opened.partition_point(|(at, _)| *at < earliest);
+            opened.get(recent).filter(|(at, _)| *at <= event.timestamp)
+        });
+        if let Some((_, ip)) = session {
+            grouped.entry((true, host, user, ip)).or_default().push(event);
+        } else if let Some(a) = by_user.get(user).into_iter().flatten().find(|a| {
+            event.timestamp >= a.established
                 && event.timestamp - a.end <= follow_up_window()
+                && a.hosts.contains(host)
         }) {
-            grouped.entry((false, &event.hostname, user, a.ip)).or_default().push(event);
+            grouped.entry((false, host, user, a.ip)).or_default().push(event);
         }
     }
 

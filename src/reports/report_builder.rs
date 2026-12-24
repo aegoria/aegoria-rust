@@ -58,6 +58,9 @@ pub struct SecurityReport {
     pub incidents: Vec<Incident>,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    // not zero when a log was flooded and only the most severe ones are listed
+    #[serde(default)]
+    pub findings_left_out: usize,
     pub attack_timeline: AttackTimeline,
 }
 
@@ -149,6 +152,7 @@ impl SecurityReport {
             recommendations,
             incidents: analysis.incidents.clone(),
             findings: analysis.findings.clone(),
+            findings_left_out: analysis.findings_left_out,
             attack_timeline,
         }
     }
