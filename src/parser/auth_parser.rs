@@ -102,8 +102,10 @@ fn classify(process: &str, message: &str) -> Option<AuthInfo> {
         return Some(login(Severity::Low, Outcome::Success, None, remote));
     }
 
-    if process == "sudo" && !lower.starts_with("pam_") {
-        return Some(classify_sudo(message, &lower));
+    if process == "sudo"
+        && let Some((user, entry)) = message.split_once(" : ")
+    {
+        return Some(classify_sudo(user, entry));
     }
     // su: "(to root) alice on pts/0"
     if process == "su"
@@ -132,8 +134,9 @@ fn classify(process: &str, message: &str) -> Option<AuthInfo> {
         });
     }
 
-    // pam failures from anything but sshd, which logs its own line for the same attempt
-    if lower.contains("authentication failure") && process != "sshd" {
+    // pam failures from anything but sshd, which logs its own line for the same attempt. since openssh 9.8 the
+    // name is sshd-session
+    if lower.contains("authentication failure") && !process.starts_with("sshd") {
         return Some(AuthInfo {
             outcome: Some(Outcome::Failure),
             username: field(message, " user="),
@@ -163,16 +166,16 @@ fn is_ssh_result(lower: &str, verb: &str) -> bool {
         && lower.strip_prefix(verb).is_some_and(|rest| METHODS.iter().any(|m| rest.starts_with(m)))
 }
 
-// sudo: "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/bin/bash"
-fn classify_sudo(message: &str, lower: &str) -> AuthInfo {
-    let denied = lower.contains("not in sudoers")
-        || lower.contains("incorrect password attempt")
-        || lower.contains("command not allowed");
+// "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/bin/bash". when sudo refuses, the reason comes first:
+// "alice : a password is required ; TTY=.."
+fn classify_sudo(user: &str, entry: &str) -> AuthInfo {
+    let first = entry.split(" ; ").next().unwrap_or(entry);
+    let denied = !first.contains('=') && !first.starts_with("(command continued)");
     AuthInfo {
         outcome: Some(if denied { Outcome::Failure } else { Outcome::Success }),
-        username: first_word(message),
-        privilege_level: field(message, "USER=").or_else(|| Some("root".into())),
-        command: message
+        username: first_word(user),
+        privilege_level: field(entry, "USER=").or_else(|| Some("root".into())),
+        command: entry
             .split_once("COMMAND=")
             .map(|(_, c)| c.trim().to_string())
             .filter(|c| !c.is_empty()),
@@ -347,9 +350,23 @@ mod tests {
         assert_eq!(ok.privilege_level.as_deref(), Some("root"));
         assert_eq!(ok.outcome, Some(Outcome::Success));
 
-        let denied = parser().parse("Mar 10 10:00:00 host sudo: eve : user NOT in sudoers ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/sh").unwrap();
-        assert_eq!(denied.outcome, Some(Outcome::Failure));
-        assert_eq!(denied.severity, Severity::High);
+        for reason in
+            ["user NOT in sudoers", "3 incorrect password attempts", "a password is required"]
+        {
+            let line = format!(
+                "Mar 10 10:00:00 host sudo: eve : {reason} ; TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/bin/sh"
+            );
+            let denied = parser().parse(&line).unwrap();
+            assert_eq!(denied.outcome, Some(Outcome::Failure), "{reason}");
+            assert_eq!(denied.severity, Severity::High);
+        }
+        // sudo's own troubles are nobody's command
+        for line in [
+            "Mar 10 10:00:00 host sudo: unable to resolve host web: Name or service not known",
+            "Mar 10 10:00:00 host sudo[7]: conversation failed",
+        ] {
+            assert!(parser().parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]
@@ -364,7 +381,11 @@ mod tests {
         assert_eq!(pam.source_ip.as_deref(), Some("1.2.3.4"));
 
         // sshd already logged this attempt as "failed password", counting both would double it
-        let ssh = parser().parse("Mar 10 10:00:00 host sshd[1]: pam_unix(sshd:auth): authentication failure; rhost=1.2.3.4  user=root").unwrap();
-        assert!(!ssh.is_failed_login());
+        for name in ["sshd", "sshd-session"] {
+            let line = format!(
+                "Mar 10 10:00:00 host {name}[1]: pam_unix(sshd:auth): authentication failure; rhost=1.2.3.4  user=root"
+            );
+            assert!(!parser().parse(&line).unwrap().is_failed_login(), "{name}");
+        }
     }
 }

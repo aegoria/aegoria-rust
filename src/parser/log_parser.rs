@@ -103,7 +103,7 @@ fn classify_event(process: &str, message: &str) -> EventType {
     let is = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let starts = |list: &[&str]| words.iter().any(|w| list.iter().any(|p| w.starts_with(p)));
 
-    if process == "sshd" || process == "login" || starts(&["authenticat", "password"]) {
+    if process.starts_with("sshd") || process == "login" || starts(&["authenticat", "password"]) {
         EventType::Authentication
     } else if process == "sudo" || starts(&["privilege", "escalat"]) {
         EventType::PrivilegeEscalation
