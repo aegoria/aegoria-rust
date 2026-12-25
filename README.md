@@ -8,7 +8,7 @@ it runs as a small http api, follows logs live, or works as a one off command li
 
 ```
 $ aegoria-rust demo --summary
-risk 99/100 (critical), 717 events
+risk 99/100 (critical), 1096 events
 
 [critical] host takeover on web-prod-01 from 198.51.100.23, 203.0.113.66 (score 93)
   Nov 28 06:56 to 07:02 utc
@@ -68,6 +68,11 @@ each finding closes part of the distance to 100, depending on its severity. repe
 
 classic syslog (`Mar 10 10:00:00 host proc[1]: ...`), iso timestamps (current debian, ubuntu and `journalctl -o short-iso`), and rfc 5424. rsyslog's `message repeated n times` is unfolded.
 
+access logs of nginx and apache, in the common and the combined format, as a file or sent to syslog. a request is read the way the server understood it, so `%2e%2e/` is `../`. two things these logs do not say:
+
+- **the machine.** a file that names none belongs to the one machine that the logs in the same folder name, or those in the next folder up. when they name several, it is this one. `AEGORIA_LOG_HOST`, or `--host` on the command line, settles it.
+- **who is behind a proxy.** the address is the one that connected. behind a load balancer that is always the same, until the web server is told to trust it (`real_ip` in nginx, `mod_remoteip` in apache).
+
 ## api
 
 | method | path | description |
@@ -82,7 +87,7 @@ classic syslog (`Mar 10 10:00:00 host proc[1]: ...`), iso timestamps (current de
 
 `GET /report?after=<version>&wait=25` waits until there is a report newer than the one you have, and answers 204 if there is none in time. the version is in the `x-report-version` header.
 
-a scan that cannot read any log answers 503. an empty report would look like an all clear.
+a scan that cannot read any log answers 503. an empty report would look like an all clear. when only some are missing, they are listed under `unreadable` in the answer.
 
 ## live mode
 
@@ -102,6 +107,8 @@ the simulator only writes text to the two files, it does not attack anything. th
 | :-- | :-- | :-- |
 | `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` | |
 | `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` | |
+| `AEGORIA_EXTRA_LOGS` | none | more files, with commas between them, such as `/var/log/nginx/access.log` |
+| `AEGORIA_LOG_HOST` | worked out | the machine of logs that name none, see [log formats](#log-formats) |
 | `AEGORIA_HOST` | `127.0.0.1` | |
 | `AEGORIA_PORT` | `3000` | |
 | `AEGORIA_MAX_SCAN_LINES` | `20000` | newest lines read per file, 0 for all |

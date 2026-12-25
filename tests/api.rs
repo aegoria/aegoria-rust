@@ -14,15 +14,18 @@ use serde_json::Value;
 use tower::ServiceExt;
 
 fn app(dir: &Path) -> axum::Router {
-    app_with_token(dir, None)
+    app_with(dir, Config::default())
 }
 
 fn app_with_token(dir: &Path, token: Option<&str>) -> axum::Router {
+    app_with(dir, Config { service_token: token.map(String::from), ..Config::default() })
+}
+
+fn app_with(dir: &Path, config: Config) -> axum::Router {
     let config = Config {
         syslog_path: dir.join("syslog").display().to_string(),
         authlog_path: dir.join("auth.log").display().to_string(),
-        service_token: token.map(String::from),
-        ..Config::default()
+        ..config
     };
     router(AppState::new(config).unwrap())
 }
@@ -59,11 +62,30 @@ async fn scan_then_read() {
     let (status, scan) = call(&app, "POST", "/scan").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(scan["incidents"], 1);
+    // there is no syslog here, and that must not look like a quiet one
+    let missing = dir.path().join("syslog").display().to_string();
+    assert_eq!(scan["unreadable"], serde_json::json!([missing]));
 
     let (_, report) = call(&app, "GET", "/report").await;
     assert_eq!(report["detected_threats"]["failed_login_bursts"], 1);
     let (_, incidents) = call(&app, "GET", "/incidents").await;
     assert_eq!(incidents[0]["source_ips"][0], "9.9.9.9");
+}
+
+#[tokio::test]
+async fn a_scan_reads_the_extra_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let access = dir.path().join("access.log");
+    fs::write(&access, "9.9.9.9 - - [10/Mar/2026:10:00:00 +0000] \"GET / HTTP/1.1\" 200 5\n")
+        .unwrap();
+    let app = app_with(
+        dir.path(),
+        Config { extra_logs: vec![access.display().to_string()], ..Config::default() },
+    );
+    let (status, scan) = call(&app, "POST", "/scan").await;
+    assert_eq!((status, &scan["events_collected"]), (StatusCode::OK, &Value::from(1)));
+    let (_, report) = call(&app, "GET", "/report").await;
+    assert_eq!(report["event_distribution"]["webrequest"], 1);
 }
 
 #[tokio::test]

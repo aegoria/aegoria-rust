@@ -1,8 +1,10 @@
+use anyhow::Context;
+
 use crate::core::log_source::LogSource;
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 
 use super::Parser;
-use super::header::parse_header;
+use super::header::{Header, parse_header};
 use crate::utils::text::address;
 
 // auth log parser for ssh, sudo, su and pam events
@@ -14,15 +16,10 @@ impl AuthParser {
     pub fn new(device_id: String) -> Self {
         Self { device_id }
     }
-}
 
-impl Parser for AuthParser {
-    fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
-        let header = parse_header(raw_line)?;
-        let Some(auth) = classify(header.process, header.message) else {
-            anyhow::bail!("not a recognized auth log entry");
-        };
-
+    // none when the entry is about something else
+    pub fn read(&self, header: &Header, raw_line: &str) -> Option<TelemetryEvent> {
+        let auth = classify(header.process, header.message)?;
         let mut event = TelemetryEvent::new(
             self.device_id.clone(),
             header.hostname.to_string(),
@@ -43,7 +40,13 @@ impl Parser for AuthParser {
         event.command = auth.command;
         event.privilege_level = auth.privilege_level;
         event.mitre_technique = auth.technique.map(String::from);
-        Ok(event)
+        Some(event)
+    }
+}
+
+impl Parser for AuthParser {
+    fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
+        self.read(&parse_header(raw_line)?, raw_line).context("not a recognized auth log entry")
     }
 }
 

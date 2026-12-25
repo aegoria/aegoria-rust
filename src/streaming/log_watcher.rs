@@ -112,8 +112,12 @@ fn file_identity(_: &Metadata) -> Option<u64> {
     None
 }
 
-// follow a path in a spawned task, sending each new line to tx
-pub fn spawn_watcher(path: &Path, tx: mpsc::Sender<String>) -> tokio::task::JoinHandle<()> {
+// follow a path in a spawned task, sending each new line to tx with the number of its log
+pub fn spawn_watcher(
+    path: &Path,
+    log: usize,
+    tx: mpsc::Sender<(usize, String)>,
+) -> tokio::task::JoinHandle<()> {
     let mut tail = LogTail::from_end(path);
     info!("watching {}", path.display());
     tokio::spawn(async move {
@@ -122,7 +126,7 @@ pub fn spawn_watcher(path: &Path, tx: mpsc::Sender<String>) -> tokio::task::Join
             let lines = tail.read_new();
             let more = lines.len() == BATCH;
             for line in lines {
-                if tx.send(line).await.is_err() {
+                if tx.send((log, line)).await.is_err() {
                     return;
                 }
             }

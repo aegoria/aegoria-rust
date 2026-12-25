@@ -10,6 +10,7 @@ the engine of aegoria: it reads log files and finds attacks in them. this is a s
 cargo run -- demo --summary            # the bundled sample logs, a short summary
 cargo run -- scan /var/log/auth.log    # your own files or folders
 cargo run -- scan old.log --year 2014  # an old log without years in its lines
+cargo run -- scan access.log --host web-01   # a log that does not say which machine it is from
 cargo run                              # the api on http://127.0.0.1:3000
 cargo test                             # the tests
 ```
@@ -50,6 +51,8 @@ Mar 10 10:00:05 web-prod-01 sshd[501]: Accepted password for backup from 203.0.1
 | incident | `src/detect/incident.rs` | joined with the port scan and what came after into **host takeover on web-prod-01** |
 | score | `src/risk/scoring_engine.rs` | the incident and the report get a score from 0 to 100 |
 | report | `src/reports/report_builder.rs` | everything goes out as json, to the terminal or the api |
+
+other logs look different but end as the same kind of event. a line of a web server goes through `src/parser/access.rs`, and since it does not say which machine wrote it, `src/collector/hosts.rs` takes the name from the logs beside it.
 
 ## 4. the rules
 

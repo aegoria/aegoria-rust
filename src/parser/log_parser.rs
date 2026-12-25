@@ -2,7 +2,7 @@ use crate::core::log_source::LogSource;
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 
 use super::Parser;
-use super::header::parse_header;
+use super::header::{Header, parse_header};
 use crate::utils::text::address;
 
 // generic syslog parser, the fallback for anything the auth parser does not recognize
@@ -14,11 +14,8 @@ impl LogParser {
     pub fn new(device_id: String) -> Self {
         Self { device_id }
     }
-}
 
-impl Parser for LogParser {
-    fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
-        let header = parse_header(raw_line)?;
+    pub fn read(&self, header: &Header, raw_line: &str) -> TelemetryEvent {
         let firewall = parse_firewall(header.message);
         let event_type = match firewall {
             Some(_) => EventType::NetworkConnection,
@@ -52,7 +49,13 @@ impl Parser for LogParser {
             event.username = Some(user);
             event.command = Some(command);
         }
-        Ok(event)
+        event
+    }
+}
+
+impl Parser for LogParser {
+    fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
+        Ok(self.read(&parse_header(raw_line)?, raw_line))
     }
 }
 

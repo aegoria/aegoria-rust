@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use aegoria_rust::collector::read_tail;
 use aegoria_rust::core::risk_score::RiskLevel;
-use aegoria_rust::core::telemetry_event::Severity;
+use aegoria_rust::core::telemetry_event::{Request, Severity, TelemetryEvent};
 use aegoria_rust::engine;
 use aegoria_rust::reports::report_builder::SecurityReport;
 use aegoria_rust::threat_intel::intel_engine::IntelEngine;
@@ -15,11 +15,12 @@ fn report(folders: &[&str]) -> SecurityReport {
     for folder in folders {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata").join(folder);
         for entry in std::fs::read_dir(dir).unwrap() {
-            let lines = read_tail(&entry.unwrap().path(), 0).unwrap();
-            sources.push(engine::parse_lines(lines.iter().map(String::as_str), "test"));
+            let path = entry.unwrap().path();
+            let lines = read_tail(&path, 0).unwrap();
+            sources.push((path, engine::parse_lines(lines.iter().map(String::as_str), "test")));
         }
     }
-    engine::analyze(&mut engine::merge(sources), &IntelEngine::new(), Instant::now())
+    engine::analyze(&mut engine::merge(sources, None), &IntelEngine::new(), Instant::now())
 }
 
 fn rules(report: &SecurityReport) -> Vec<&str> {
@@ -67,6 +68,24 @@ fn windows_attacks_are_found() {
     for rule in ["brute_force", "admin_group_changed", "powershell_download", "offensive_tool"] {
         assert!(rules(&report).contains(&rule), "{rule}");
     }
+}
+
+#[test]
+fn every_request_to_the_shop_is_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/web/access.log");
+    let lines = read_tail(&path, 0).unwrap();
+    let events = engine::parse_lines(lines.iter().map(String::as_str), "test");
+    assert_eq!(events.len(), lines.len());
+    let some = |wanted: fn(&TelemetryEvent, &Request) -> bool| {
+        events.iter().any(|e| wanted(e, e.request.as_ref().unwrap()))
+    };
+    assert!(some(|e, _| e.source_ip.as_deref() == Some("2001:db8:4f2::1d")));
+    assert!(
+        some(|e, r| e.username.as_deref() == Some("maria") && r.path() == "/backoffice/orders")
+    );
+    assert!(some(|_, r| r.path() == "/caf\u{e9}-cups"));
+    assert!(some(|_, r| r.agent.contains("\"Fold\"")));
+    assert!(some(|_, r| r.target.starts_with("/download") && r.target.contains("../../")));
 }
 
 #[test]

@@ -35,6 +35,7 @@ pub enum EventType {
     Authentication,
     ProcessExecution,
     NetworkConnection,
+    WebRequest,
     FileAccess,
     PrivilegeEscalation,
     SystemEvent,
@@ -47,10 +48,29 @@ impl EventType {
             Self::Authentication => "authentication",
             Self::ProcessExecution => "processexecution",
             Self::NetworkConnection => "networkconnection",
+            Self::WebRequest => "webrequest",
             Self::FileAccess => "fileaccess",
             Self::PrivilegeEscalation => "privilegeescalation",
             Self::SystemEvent => "systemevent",
         }
+    }
+}
+
+// what a web server noted about one request
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Request {
+    pub method: String,
+    // path and query the way the server understands them, without percent signs and escapes
+    pub target: String,
+    // 0 when the server did not say
+    pub status: u16,
+    pub size: u64,
+    pub agent: String,
+}
+
+impl Request {
+    pub fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or_default()
     }
 }
 
@@ -83,6 +103,8 @@ pub struct TelemetryEvent {
     // the command line, when the log line carries one (sudo, cron)
     #[serde(default)]
     pub command: Option<String>,
+    #[serde(default)]
+    pub request: Option<Request>,
     // syslog collapses duplicates into "message repeated n times", this keeps the real count
     #[serde(default = "one")]
     pub repeat_count: u32,
@@ -128,6 +150,7 @@ impl TelemetryEvent {
             threat_tags: Vec::new(),
             outcome: None,
             command: None,
+            request: None,
             repeat_count: 1,
             message: String::new(),
             raw_log,
@@ -148,7 +171,9 @@ impl TelemetryEvent {
         for name in names.into_iter().flatten().chain([&mut self.hostname]) {
             *name = cut(&printable(name), MAX_NAME).to_string();
         }
-        for text in [&mut self.file_path, &mut self.command].into_iter().flatten() {
+        let request =
+            self.request.iter_mut().flat_map(|r| [&mut r.method, &mut r.target, &mut r.agent]);
+        for text in [&mut self.file_path, &mut self.command].into_iter().flatten().chain(request) {
             *text = printable(text).into_owned();
         }
         self.message = printable(&self.message).into_owned();

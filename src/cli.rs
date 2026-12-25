@@ -17,9 +17,10 @@ aegoria telemetry engine
 usage:
   aegoria-rust                     start the api
   aegoria-rust demo [--summary]    analyze the bundled sample logs
-  aegoria-rust scan <path>... [--summary] [--year 2014]
+  aegoria-rust scan <path>... [--summary] [--year 2014] [--host web-01]
                                    analyze log files, or every file in a folder.
-                                   --year puts an old log that has no years in the right one
+                                   --year puts an old log that has no years in the right one.
+                                   --host is the machine of logs that name none, such as those of a web server
   aegoria-rust --help | --version
 
 the report is printed as json. --summary prints a readable overview instead.
@@ -30,17 +31,14 @@ pub fn run() -> anyhow::Result<bool> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let summary = args.iter().any(|a| a == "--summary");
     args.retain(|a| a != "--summary");
-    let year = match args.iter().position(|a| a == "--year") {
-        Some(at) => {
-            let value = args.get(at + 1).and_then(|y| y.parse::<i32>().ok());
-            let Some(year) = value.filter(|y| (1970..=9999).contains(y)) else {
-                bail!("--year needs a year, such as --year 2014");
-            };
-            args.drain(at..at + 2);
-            Some(year)
-        }
+    let year = match option(&mut args, "--year")? {
+        Some(year) => match year.parse() {
+            Ok(year) if (1970..=9999).contains(&year) => Some(year),
+            _ => bail!("--year needs a year, such as --year 2014"),
+        },
         None => None,
     };
+    let options = Options { summary, year, host: option(&mut args, "--host")? };
 
     let Some((command, rest)) = args.split_first() else {
         if summary {
@@ -52,17 +50,33 @@ pub fn run() -> anyhow::Result<bool> {
         "serve" if rest.is_empty() => return Ok(false),
         "help" | "-h" | "--help" => println!("{HELP}"),
         "-V" | "--version" => println!("aegoria-rust {}", env!("CARGO_PKG_VERSION")),
-        "demo" if rest.is_empty() => print_report(&[demo_logs()?], summary, year)?,
+        "demo" if rest.is_empty() => print_report(&[demo_logs()?], &options)?,
         "scan" if !rest.is_empty() => {
-            print_report(&rest.iter().map(PathBuf::from).collect::<Vec<_>>(), summary, year)?
+            print_report(&rest.iter().map(PathBuf::from).collect::<Vec<_>>(), &options)?
         }
         // a bare path keeps working as a shorthand for scan
         path if rest.is_empty() && Path::new(path).exists() => {
-            print_report(&[path.into()], summary, year)?
+            print_report(&[path.into()], &options)?
         }
         other => bail!("unknown command or missing file: {other}\n\n{HELP}"),
     }
     Ok(true)
+}
+
+struct Options {
+    summary: bool,
+    year: Option<i32>,
+    host: Option<String>,
+}
+
+// takes "--name value" out of the arguments
+fn option(args: &mut Vec<String>, name: &str) -> anyhow::Result<Option<String>> {
+    let Some(at) = args.iter().position(|a| a == name) else { return Ok(None) };
+    if at + 1 == args.len() || args[at + 1].starts_with("--") {
+        bail!("{name} needs a value");
+    }
+    args.remove(at);
+    Ok(Some(args.remove(at)))
 }
 
 // ./testdata first, then the crate root, so the demo runs from anywhere
@@ -73,7 +87,7 @@ fn demo_logs() -> anyhow::Result<PathBuf> {
         .context("testdata folder not found")
 }
 
-fn print_report(paths: &[PathBuf], summary: bool, year: Option<i32>) -> anyhow::Result<()> {
+fn print_report(paths: &[PathBuf], options: &Options) -> anyhow::Result<()> {
     let started = Instant::now();
     let mut sources = Vec::new();
     for path in paths {
@@ -88,10 +102,10 @@ fn print_report(paths: &[PathBuf], summary: bool, year: Option<i32>) -> anyhow::
                 Ok(lines) => {
                     let mut events =
                         engine::parse_lines(lines.iter().map(String::as_str), "cli-scan");
-                    if let Some(year) = year {
+                    if let Some(year) = options.year {
                         engine::set_year(&mut events, year);
                     }
-                    sources.push(events);
+                    sources.push((entry.into_path(), events));
                 }
                 Err(e) => eprintln!("skipped: {e:#}"),
             }
@@ -100,10 +114,11 @@ fn print_report(paths: &[PathBuf], summary: bool, year: Option<i32>) -> anyhow::
     let files = sources.len();
     let config = Config::from_env()?;
     let intel = IntelEngine::with_list(config.intel_file.as_deref().map(Path::new))?;
-    let mut events = engine::merge(sources);
+    let host = options.host.as_deref().or(config.log_host.as_deref());
+    let mut events = engine::merge(sources, host);
     let report = engine::analyze(&mut events, &intel, started);
 
-    if summary {
+    if options.summary {
         print_summary(&report);
     } else {
         println!("{}", serde_json::to_string_pretty(&report)?);

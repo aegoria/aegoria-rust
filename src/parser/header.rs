@@ -52,7 +52,7 @@ pub fn parse_header(line: &str) -> anyhow::Result<Header<'_>> {
     Ok(Header { timestamp, hostname, process, pid, message, repeat_count })
 }
 
-fn strip_priority(line: &str) -> &str {
+pub fn strip_priority(line: &str) -> &str {
     line.strip_prefix('<')
         .and_then(|rest| rest.split_once('>'))
         .filter(|(pri, _)| {

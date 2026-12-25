@@ -1,25 +1,29 @@
 // the one path from log lines to a report, shared by the api, the command line and streaming
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Instant;
 
-use chrono::{Datelike, Duration};
+use chrono::{Datelike, Duration, Month};
 use uuid::Uuid;
 
 use crate::analyzer::Analyzer;
 use crate::analyzer::behavior_engine::BehaviorEngine;
+use crate::collector::hosts::Hosts;
 use crate::core::telemetry_event::TelemetryEvent;
-use crate::parser::Parser;
+use crate::parser::access::parse_access;
 use crate::parser::auth_parser::AuthParser;
+use crate::parser::header::{Header, parse_header, strip_priority};
 use crate::parser::log_parser::LogParser;
 use crate::reports::recommendation_engine::RecommendationEngine;
 use crate::reports::report_builder::SecurityReport;
 use crate::risk::scoring_engine::ScoringEngine;
 use crate::threat_intel::intel_engine::IntelEngine;
 
-// parses the lines of one source. event ids are derived from the line itself, so scanning the same
-// log twice gives the same ids and downstream storage can skip what it already has
+// parses the lines of one source, whatever format each has. event ids are derived from the line itself, so
+// scanning the same log twice gives the same ids and downstream storage can skip what it already has
 pub struct LineParser {
+    device_id: String,
     auth: AuthParser,
     generic: LogParser,
     // identical lines within one second are separate events and need separate ids
@@ -29,6 +33,7 @@ pub struct LineParser {
 impl LineParser {
     pub fn new(device_id: &str) -> Self {
         Self {
+            device_id: device_id.into(),
             auth: AuthParser::new(device_id.into()),
             generic: LogParser::new(device_id.into()),
             seen: HashMap::new(),
@@ -37,7 +42,10 @@ impl LineParser {
 
     pub fn parse(&mut self, line: &str) -> Option<TelemetryEvent> {
         let line = line.trim();
-        let mut event = self.auth.parse(line).or_else(|_| self.generic.parse(line)).ok()?;
+        let mut event = match parse_header(line) {
+            Ok(header) => self.syslog(&header, line),
+            Err(_) => parse_access(line, &self.device_id)?,
+        };
         let base = Uuid::new_v5(&Uuid::NAMESPACE_OID, line.as_bytes());
         let repeat = self.seen.entry(base).or_default();
         event.id = match *repeat {
@@ -47,6 +55,18 @@ impl LineParser {
         *repeat += 1;
         event.make_safe();
         Some(event)
+    }
+
+    fn syslog(&self, header: &Header, line: &str) -> TelemetryEvent {
+        // web servers can send their access log to syslog
+        if let Some(mut event) = parse_access(header.message, &self.device_id) {
+            event.hostname = header.hostname.into();
+            event.process_name = Some(header.process.into());
+            event.process_id = header.pid;
+            event.raw_log = line.into();
+            return event;
+        }
+        self.auth.read(header, line).unwrap_or_else(|| self.generic.read(header, line))
     }
 
     // forget old lines, for long running streams
@@ -65,11 +85,10 @@ pub fn parse_lines<'a>(
     events
 }
 
-// iso and rfc 5424 lines start with the year, after an optional <priority>
+// only classic syslog starts with the month and leaves the year out
 fn has_year(raw: &str) -> bool {
-    let body = raw.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(raw, |(_, r)| r);
-    let body = body.strip_prefix("1 ").unwrap_or(body);
-    body.starts_with(|c: char| c.is_ascii_digit())
+    let first = strip_priority(raw).split(' ').next().unwrap_or_default();
+    first.parse::<Month>().is_err()
 }
 
 // for an archived log whose year is known: moves the lines without a year so the newest is in it
@@ -104,11 +123,25 @@ fn settle_years(events: &mut [TelemetryEvent]) {
 }
 
 // many systems write auth lines to both syslog and auth.log. the same line has the same id in each,
-// so every source is parsed on its own and duplicates are dropped here
-pub fn merge(sources: Vec<Vec<TelemetryEvent>>) -> Vec<TelemetryEvent> {
+// so every source is parsed on its own and duplicates are dropped here. host is for logs that name none
+pub fn merge(
+    mut sources: Vec<(PathBuf, Vec<TelemetryEvent>)>,
+    host: Option<&str>,
+) -> Vec<TelemetryEvent> {
+    let mut hosts = Hosts::new(host);
+    for (path, events) in &sources {
+        hosts.learn(path, events);
+    }
+    for (path, events) in &mut sources {
+        if events.iter().any(|e| e.hostname.is_empty()) {
+            let host = hosts.of(path);
+            let nameless = events.iter_mut().filter(|e| e.hostname.is_empty());
+            nameless.for_each(|e| e.hostname.clone_from(&host));
+        }
+    }
     let mut seen = HashSet::new();
     let mut events: Vec<TelemetryEvent> =
-        sources.into_iter().flatten().filter(|e| seen.insert(e.id)).collect();
+        sources.into_iter().flat_map(|(_, events)| events).filter(|e| seen.insert(e.id)).collect();
     events.sort_by_key(|e| e.timestamp);
     events
 }
@@ -134,6 +167,7 @@ pub fn analyze(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::telemetry_event::EventType;
 
     const LINE: &str =
         "Mar 10 10:00:00 web sshd[5]: Failed password for root from 9.9.9.9 port 22 ssh2";
@@ -176,11 +210,27 @@ mod tests {
         assert!(has_year("<34>1 2026-03-10T10:00:00Z web"));
         assert!(has_year("<34>2026-03-10T10:00:00Z web"));
         assert!(!has_year("<34>Mar 10 10:00:00 web") && !has_year("Mar 10 10:00:00 web"));
+        // the name of a site can start like a month
+        assert!(has_year("mar.example.org:80 9.9.9.9 - - ["));
     }
 
     #[test]
     fn a_line_in_two_files_counts_once() {
-        let one = || parse_lines([LINE].into_iter(), "t");
-        assert_eq!(merge(vec![one(), one()]).len(), 1);
+        let log = |path: &str| (path.into(), parse_lines([LINE].into_iter(), "t"));
+        assert_eq!(merge(vec![log("syslog"), log("auth.log")], None).len(), 1);
+    }
+
+    #[test]
+    fn requests_belong_to_a_machine() {
+        let request = r#"9.9.9.9 - - [10/Mar/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 5 "-" "-""#;
+        let logs = [("auth.log", LINE), ("nginx/access.log", request)]
+            .map(|(path, line)| (path.into(), parse_lines([line].into_iter(), "t")));
+        let events = merge(logs.into(), None);
+        assert!(events.len() == 2 && events.iter().all(|e| e.hostname == "web"));
+        // through syslog it comes with a name
+        let sent = format!("Mar 10 10:00:00 shop nginx: {request}");
+        let event = &parse_lines([sent.as_str()].into_iter(), "t")[0];
+        assert_eq!((event.hostname.as_str(), event.event_type), ("shop", EventType::WebRequest));
+        assert_eq!(event.raw_log, sent);
     }
 }

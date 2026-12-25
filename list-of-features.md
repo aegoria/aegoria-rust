@@ -7,6 +7,9 @@ everything the detection engine does, grouped by topic. for how it works step by
 - reads syslog and auth logs, from files or whole folders
 - understands three timestamp styles: classic syslog (`Mar 10 10:00:00`), iso (current debian, ubuntu and `journalctl -o short-iso`) and rfc 5424
 - unfolds rsyslog's "message repeated n times" lines, so repeats still count
+- reads access logs of nginx and apache, with the names of virtual hosts in front or without, as files or through syslog
+- undoes the encodings in web addresses, so a request reads the way the server understood it
+- works out which machine a log is from when its lines do not say it, or takes the name you give with `--host`
 - `--year` sets the year for old logs whose lines do not say it
 - reads the newest 20,000 lines of each file by default, or all of them if you ask
 - when a report has to be cut short, successful logins are always kept, because they are the lines an investigation needs most
@@ -91,7 +94,7 @@ order matters in every rule. someone who logs in and then mistypes a password is
 - `POST /scan` builds a new report, and `GET /report` returns the latest one
 - `GET /incidents`, `/findings` and `/timeline` return parts of it
 - `GET /report?after=<version>&wait=25` waits for a newer report, so clients do not have to poll
-- a scan that cannot read any log answers with an error instead of an empty report that would look like an all clear
+- a scan that cannot read any log answers with an error instead of an empty report that would look like an all clear, and one that misses some of them says which
 
 ### live mode
 

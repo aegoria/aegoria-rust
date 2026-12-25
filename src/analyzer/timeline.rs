@@ -149,6 +149,9 @@ fn describe_event(event: &TelemetryEvent) -> String {
             let blocked = if event.outcome == Some(Outcome::Failure) { "blocked " } else { "" };
             format!("{blocked}connection from {from} to {to}{port}")
         }
+        EventType::WebRequest => {
+            format!("{} from {}", event.message, event.source_ip.as_deref().unwrap_or("unknown"))
+        }
         _ => match &event.command {
             Some(command) => format!("{process}: {command}"),
             None => format!("{process}: {}", event.message),
