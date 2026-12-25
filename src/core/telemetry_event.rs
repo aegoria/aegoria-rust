@@ -100,7 +100,7 @@ pub struct TelemetryEvent {
 
     #[serde(default)]
     pub outcome: Option<Outcome>,
-    // the command line, when the log line carries one (sudo, cron)
+    // the command line, when the log line carries one (sudo, cron, auditd)
     #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]

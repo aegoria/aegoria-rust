@@ -12,6 +12,7 @@ use crate::analyzer::behavior_engine::BehaviorEngine;
 use crate::collector::hosts::Hosts;
 use crate::core::telemetry_event::TelemetryEvent;
 use crate::parser::access::parse_access;
+use crate::parser::audit::{AuditParser, is_audit};
 use crate::parser::auth_parser::AuthParser;
 use crate::parser::header::{Header, parse_header, strip_priority};
 use crate::parser::log_parser::LogParser;
@@ -26,6 +27,7 @@ pub struct LineParser {
     device_id: String,
     auth: AuthParser,
     generic: LogParser,
+    audit: AuditParser,
     // identical lines within one second are separate events and need separate ids
     seen: HashMap<Uuid, u32>,
 }
@@ -36,17 +38,47 @@ impl LineParser {
             device_id: device_id.into(),
             auth: AuthParser::new(device_id.into()),
             generic: LogParser::new(device_id.into()),
+            audit: AuditParser::new(device_id.into()),
             seen: HashMap::new(),
         }
     }
 
+    // auditd writes several lines for one event, which comes back with the last of them
     pub fn parse(&mut self, line: &str) -> Option<TelemetryEvent> {
         let line = line.trim();
-        let mut event = match parse_header(line) {
-            Ok(header) => self.syslog(&header, line),
-            Err(_) => parse_access(line, &self.device_id)?,
+        let event = if is_audit(line) {
+            self.audit.add("", line)
+        } else if let Ok(header) = parse_header(line) {
+            self.syslog(&header, line)
+        } else {
+            parse_access(line, &self.device_id)
         };
-        let base = Uuid::new_v5(&Uuid::NAMESPACE_OID, line.as_bytes());
+        event.map(|event| self.with_id(event))
+    }
+
+    // at the end of a file, what still waits for another line
+    pub fn finish(&mut self) -> Vec<TelemetryEvent> {
+        let open = self.audit.finish();
+        open.into_iter().map(|event| self.with_id(event)).collect()
+    }
+
+    fn syslog(&mut self, header: &Header, line: &str) -> Option<TelemetryEvent> {
+        // web servers and auditd can send their logs to syslog
+        if is_audit(header.message) {
+            return self.audit.add(header.hostname, header.message);
+        }
+        if let Some(mut event) = parse_access(header.message, &self.device_id) {
+            event.hostname = header.hostname.into();
+            event.process_name = Some(header.process.into());
+            event.process_id = header.pid;
+            event.raw_log = line.into();
+            return Some(event);
+        }
+        Some(self.auth.read(header, line).unwrap_or_else(|| self.generic.read(header, line)))
+    }
+
+    fn with_id(&mut self, mut event: TelemetryEvent) -> TelemetryEvent {
+        let base = Uuid::new_v5(&Uuid::NAMESPACE_OID, event.raw_log.as_bytes());
         let repeat = self.seen.entry(base).or_default();
         event.id = match *repeat {
             0 => base,
@@ -54,19 +86,7 @@ impl LineParser {
         };
         *repeat += 1;
         event.make_safe();
-        Some(event)
-    }
-
-    fn syslog(&self, header: &Header, line: &str) -> TelemetryEvent {
-        // web servers can send their access log to syslog
-        if let Some(mut event) = parse_access(header.message, &self.device_id) {
-            event.hostname = header.hostname.into();
-            event.process_name = Some(header.process.into());
-            event.process_id = header.pid;
-            event.raw_log = line.into();
-            return event;
-        }
-        self.auth.read(header, line).unwrap_or_else(|| self.generic.read(header, line))
+        event
     }
 
     // forget old lines, for long running streams
@@ -81,6 +101,7 @@ pub fn parse_lines<'a>(
 ) -> Vec<TelemetryEvent> {
     let mut parser = LineParser::new(device_id);
     let mut events: Vec<_> = lines.filter_map(|line| parser.parse(line)).collect();
+    events.extend(parser.finish());
     settle_years(&mut events);
     events
 }
@@ -232,5 +253,21 @@ mod tests {
         let event = &parse_lines([sent.as_str()].into_iter(), "t")[0];
         assert_eq!((event.hostname.as_str(), event.event_type), ("shop", EventType::WebRequest));
         assert_eq!(event.raw_log, sent);
+    }
+
+    #[test]
+    fn auditd_can_write_to_syslog() {
+        let lines = [
+            "Mar 10 10:00:00 web audispd: node=db type=SYSCALL msg=audit(1773136800.123:9): uid=33 comm=\"id\"",
+            "Mar 10 10:00:00 web audispd: node=db type=EXECVE msg=audit(1773136800.123:9): argc=1 a0=\"id\"",
+            "Mar 10 10:00:00 web audispd: node=db type=CWD msg=audit(1773136800.123:9): cwd=\"/\"",
+            // an application may begin its messages in a similar way
+            "Mar 10 10:00:00 web app[1]: type=order id=7",
+        ];
+        let [started, order] = parse_lines(lines.into_iter(), "t").try_into().unwrap();
+        assert_eq!(started.command.as_deref(), Some("id"));
+        // whoever writes to syslog could claim to be another machine
+        assert_eq!(started.hostname, "web");
+        assert_eq!(order.message, "type=order id=7");
     }
 }

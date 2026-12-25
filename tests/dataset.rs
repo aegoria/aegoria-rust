@@ -89,6 +89,23 @@ fn every_request_to_the_shop_is_read() {
 }
 
 #[test]
+fn what_an_intruder_does_on_a_web_server_is_seen() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/web/audit.log");
+    let lines = read_tail(&path, 0).unwrap();
+    let programs = lines.iter().filter(|line| line.contains(" type=EXECVE ")).count();
+    let events = engine::parse_lines(lines.iter().map(String::as_str), "test");
+    assert_eq!(events.len(), programs);
+    // the file starts in the middle of the first event, so nobody knows who that was
+    assert_eq!(events.iter().filter(|e| e.username.is_none()).count(), 1);
+    assert!(events.iter().all(|e| e.hostname == "shop-01"));
+
+    let report = report(&["web"]);
+    assert_eq!(rules(&report), ["account_created", "credential_file_access", "reverse_shell"]);
+    assert_eq!(report.incidents.len(), 1);
+    assert_eq!(report.incidents[0].hosts, ["shop-01"]);
+}
+
+#[test]
 fn platforms_are_separate_incidents() {
     let report = report(&["linux", "macos", "windows"]);
     assert!(report.incidents.len() >= 3);

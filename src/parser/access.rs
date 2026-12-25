@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::core::log_source::LogSource;
 use crate::core::telemetry_event::{EventType, Outcome, Request, Severity, TelemetryEvent};
-use crate::utils::text::address;
+use crate::utils::text::{address, hex};
 
 // 203.0.113.9 - alice [24/Dec/2026:10:00:00 +0100] "GET /a?b=c HTTP/1.1" 200 512 "referrer" "agent"
 struct Entry {
@@ -144,11 +144,6 @@ fn percent(text: &[u8]) -> Option<(u8, usize)> {
         [b'%', a, b, ..] => Some((hex(*a, *b)?, 3)),
         _ => None,
     }
-}
-
-fn hex(high: u8, low: u8) -> Option<u8> {
-    let digit = |b: u8| char::from(b).to_digit(16);
-    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
 }
 
 #[cfg(test)]

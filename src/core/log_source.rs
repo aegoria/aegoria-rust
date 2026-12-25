@@ -7,4 +7,5 @@ pub enum LogSource {
     Syslog,
     AuthLog,
     WebServer,
+    Audit,
 }

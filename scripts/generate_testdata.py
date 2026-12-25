@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """generate the synthetic logs used by `cargo run -- demo` and the dataset tests.
 
-linux, macos and windows are syslog lines, web is the access log of an online shop. each folder mixes quiet
-background noise with one attack story so the pipeline has something real to find. output is deterministic
-(fixed seed), and all addresses come from the ranges reserved for documentation.
+linux, macos and windows are syslog lines, web is an online shop: the access log of its web server, and what auditd
+noted on the same machine. each folder mixes quiet background noise with one attack story so the pipeline has
+something real to find. output is deterministic (fixed seed), and all addresses come from the ranges reserved for
+documentation.
 
 usage: python scripts/generate_testdata.py
 """
@@ -11,7 +12,9 @@ usage: python scripts/generate_testdata.py
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+import shlex
+from datetime import datetime, timedelta, timezone
+from itertools import groupby, zip_longest
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -143,7 +146,11 @@ def windows() -> None:
 # an online shop. a stranger looks for pages that do not exist, tries the usual attacks, finds an upload that
 # takes scripts as well as pictures, and sends commands to the script
 INTRUDER = "203.0.113.50"
+SHOP = "shop-01"
 SCRIPT = "/uploads/avatars/me.php"
+UPLOADS = "/var/www/html/uploads/avatars"
+# sudo lets the shop make backups with tar, which can be told to start any program
+BACKUP = ("tar", "-cf", "/dev/null", "/dev/null", "--checkpoint=1", "--checkpoint-action=exec=/bin/sh")
 # minutes after ten, and what was typed into the script
 TYPED = [
     (17, "id"),
@@ -248,10 +255,122 @@ def web() -> None:
     log.write(ROOT / "web" / "access.log")
 
 
+class AuditLog:
+    """what auditd writes on the shop's machine when it notes every started program, with name_format = hostname"""
+
+    IDS = {"root": 0, "www-data": 33, "maria": 1000, "unset": 4294967295}
+
+    def __init__(self, rng: random.Random) -> None:
+        self.rng = rng
+        self.events: list[tuple[datetime, list[str]]] = []
+
+    def run(self, t: datetime, user: str, exe: str, *arguments: str, signed_in: str = "unset", cwd: str = "/", tty: str = "(none)") -> None:
+        name = arguments[0].rsplit("/", 1)[-1].lstrip("-")
+        # sudo and passwd run with the rights of root, whoever starts them
+        accounts = {kind: user for kind in ("UID", "GID", "EUID", "SUID", "FSUID", "EGID", "SGID", "FSGID")}
+        if name in ("sudo", "passwd"):
+            accounts |= {kind: "root" for kind in ("EUID", "SUID", "FSUID")}
+        auid = self.IDS[signed_in]
+        ids = " ".join(f"{kind.lower()}={self.IDS[account]}" for kind, account in accounts.items())
+        names = " ".join(f'{kind}="{account}"' for kind, account in accounts.items())
+        pid = self.rng.randint(900, 32000)
+        fields = [
+            f"SYSCALL {{}} arch=c000003e syscall=59 success=yes exit=0 a0=55{self.rng.getrandbits(40):010x} "
+            f"a1=55{self.rng.getrandbits(40):010x} a2=55{self.rng.getrandbits(40):010x} a3=7f{self.rng.getrandbits(40):010x} "
+            f"items=2 ppid={pid - self.rng.randint(1, 80)} pid={pid} auid={auid} {ids} tty={tty} ses={3 if signed_in == 'maria' else auid} "
+            f'comm={self.field(name[:15])} exe="{exe}" subj=unconfined key="programs"'
+            f'\x1dARCH=x86_64 SYSCALL=execve AUID="{signed_in}" {names}',
+            f"EXECVE {{}} argc={len(arguments)} " + " ".join(f"a{i}={self.field(a)}" for i, a in enumerate(arguments)),
+            f'CWD {{}} cwd="{cwd}"',
+            f'PATH {{}} item=0 name="{exe}" inode={self.rng.randint(1000, 9000)} dev=08:01 mode=0100755 ouid=0 ogid=0 '
+            f'rdev=00:00 nametype=NORMAL\x1dOUID="root" OGID="root"',
+            f"PROCTITLE {{}} proctitle={chr(0).join(arguments).encode().hex().upper()[:256]}",
+        ]
+        self.events.append((t, fields))
+
+    @staticmethod
+    def field(text: str) -> str:
+        """the kernel writes everything with a space, a quote or an odd character in it as hex"""
+        plain = all("!" <= c <= "~" and c != '"' for c in text)
+        return f'"{text}"' if plain else text.encode().hex().upper()
+
+    def write(self, path: Path) -> None:
+        serial = 4100
+        lines = []
+        self.events.sort(key=lambda e: e[0])
+        for t, same_moment in groupby(self.events, key=lambda e: e[0]):
+            records = []
+            for _, fields in same_moment:
+                serial += self.rng.randint(1, 4)
+                audit = f"msg=audit({t.replace(tzinfo=timezone.utc).timestamp():.3f}:{serial}):"
+                records.append([f"node={SHOP} type={record.format(audit)}" for record in fields])
+            # two processors write at once, so the records of their events mix
+            lines += [record for row in zip_longest(*records) for record in row if record]
+        # the file before this one was full after the first record
+        path.write_text("\n".join(lines[1:]) + "\n", encoding="ascii", newline="\n")
+
+
+def web_commands() -> None:
+    rng = random.Random(1202)
+    log = AuditLog(rng)
+    for hour in range(6, 14):
+        for minute in (9, 39):
+            t = at(hour, minute, 1) + timedelta(milliseconds=rng.randint(100, 900))
+            log.run(t, "root", "/usr/bin/dash", "/bin/sh", "-c", "[ -x /usr/lib/php/sessionclean ] && /usr/lib/php/sessionclean")
+            log.run(t + timedelta(milliseconds=4), "root", "/usr/bin/dash", "/bin/sh", "/usr/lib/php/sessionclean")
+        # both in the same millisecond
+        t = at(hour, 17, 1) + timedelta(milliseconds=rng.randint(100, 900))
+        log.run(t, "root", "/usr/bin/dash", "/bin/sh", "-c", "cd / && run-parts --report /etc/cron.hourly")
+        log.run(t, "www-data", "/usr/bin/dash", "/bin/sh", "-c", "php /var/www/html/cron.php > /dev/null 2>&1")
+        log.run(t + timedelta(milliseconds=5), "www-data", "/usr/bin/php8.2", "php", "/var/www/html/cron.php")
+        log.run(t + timedelta(milliseconds=6), "root", "/usr/bin/run-parts", "run-parts", "--report", "/etc/cron.hourly")
+    # the shop makes small pictures out of big ones, so commands of its account are nothing special
+    for minute in (21, 88, 190, 316, 401):
+        t = at(6, 0, rng.randint(0, 59)) + timedelta(minutes=minute, milliseconds=rng.randint(0, 999))
+        big, small = f"/tmp/php{rng.getrandbits(24):06x}", f"/var/www/html/uploads/avatars/{rng.randint(100, 999)}.jpg"
+        log.run(t, "www-data", "/usr/bin/dash", "sh", "-c", f"convert '{big}' -resize 200x200 '{small}'", cwd="/var/www/html")
+        log.run(t + timedelta(milliseconds=3), "www-data", "/usr/bin/convert-im6.q16", "convert", big, "-resize", "200x200", small, cwd="/var/www/html")
+    # the person who looks after it
+    for minute, user, exe, arguments in (
+        (4, "maria", "/usr/bin/bash", ("-bash",)),
+        (5, "maria", "/usr/bin/less", ("less", "/var/log/apache2/error.log")),
+        (7, "maria", "/usr/bin/sudo", ("sudo", "systemctl", "reload", "apache2")),
+        (7, "root", "/usr/bin/systemctl", ("systemctl", "reload", "apache2")),
+    ):
+        t = at(8, minute, 20 if user == "maria" else 23)
+        log.run(t, user, exe, *arguments, signed_in="maria", cwd="/home/maria", tty="pts0")
+
+    programs = {"id": "/usr/bin/id", "uname": "/usr/bin/uname", "cat": "/usr/bin/cat", "ls": "/usr/bin/ls", "bash": "/usr/bin/bash"}
+    for minute, command in TYPED:
+        t = at(10, minute, 12) + timedelta(milliseconds=rng.randint(20, 90))
+        log.run(t, "www-data", "/usr/bin/dash", "sh", "-c", command, cwd=UPLOADS)
+        words = shlex.split(command)
+        log.run(t + timedelta(milliseconds=2), "www-data", programs[words[0]], *words, cwd=UPLOADS)
+    log.run(at(10, 24, 13), "www-data", "/usr/bin/bash", "bash", "-i", cwd=UPLOADS)
+    # from here on the stranger types into a shell of the server
+    for minute, user, exe, arguments in (
+        (26, "www-data", "/usr/bin/python3.11", ("python3", "-c", 'import pty; pty.spawn("/bin/bash")')),
+        (26, "www-data", "/usr/bin/bash", ("/bin/bash",)),
+        (28, "www-data", "/usr/bin/sudo", ("sudo", "-l")),
+        (31, "www-data", "/usr/bin/sudo", ("sudo", *BACKUP)),
+        (31, "root", "/usr/bin/tar", BACKUP),
+        (31, "root", "/usr/bin/dash", ("/bin/sh", "-c", "/bin/sh")),
+        (32, "root", "/usr/bin/id", ("id",)),
+        (33, "root", "/usr/bin/cat", ("cat", "/etc/shadow")),
+        (35, "root", "/usr/sbin/useradd", ("useradd", "-o", "-u", "0", "-g", "0", "-M", "-d", "/root", "-s", "/bin/bash", "support")),
+        (36, "root", "/usr/bin/passwd", ("passwd", "support")),
+    ):
+        started = len(log.events)
+        t = at(10, minute, 30) + timedelta(milliseconds=17 * started)
+        log.run(t, user, exe, *arguments, cwd=UPLOADS, tty="pts1" if minute > 26 else "(none)")
+    log.write(ROOT / "web" / "audit.log")
+
+
 if __name__ == "__main__":
     linux()
     macos()
     windows()
     web()
+    web_commands()
     total = sum(len(p.read_text().splitlines()) for p in ROOT.rglob("*") if p.is_file())
     print(f"wrote {total} lines into {ROOT}")

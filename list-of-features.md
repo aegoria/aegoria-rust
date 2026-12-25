@@ -9,6 +9,7 @@ everything the detection engine does, grouped by topic. for how it works step by
 - unfolds rsyslog's "message repeated n times" lines, so repeats still count
 - reads access logs of nginx and apache, with the names of virtual hosts in front or without, as files or through syslog
 - undoes the encodings in web addresses, so a request reads the way the server understood it
+- reads which programs were started, by whom and with which arguments, from auditd
 - works out which machine a log is from when its lines do not say it, or takes the name you give with `--host`
 - `--year` sets the year for old logs whose lines do not say it
 - reads the newest 20,000 lines of each file by default, or all of them if you ask

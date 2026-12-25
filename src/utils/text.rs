@@ -42,6 +42,12 @@ pub fn address(text: &str) -> Option<String> {
     (!text.is_empty() && text.len() <= 253 && text.bytes().all(valid)).then(|| text.to_string())
 }
 
+// the byte that two hex digits stand for
+pub fn hex(high: u8, low: u8) -> Option<u8> {
+    let digit = |b: u8| char::from(b).to_digit(16);
+    u8::try_from(digit(high)? * 16 + digit(low)?).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

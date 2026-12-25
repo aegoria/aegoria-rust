@@ -152,9 +152,11 @@ fn describe_event(event: &TelemetryEvent) -> String {
         EventType::WebRequest => {
             format!("{} from {}", event.message, event.source_ip.as_deref().unwrap_or("unknown"))
         }
-        _ => match &event.command {
-            Some(command) => format!("{process}: {command}"),
-            None => format!("{process}: {}", event.message),
+        _ => match (&event.command, event.privilege_level.as_deref()) {
+            (Some(command), Some(runs_as)) if runs_as == user => format!("{user} ran {command}"),
+            (Some(command), Some(runs_as)) => format!("{user} ran as {runs_as}: {command}"),
+            (Some(command), None) => format!("{process}: {command}"),
+            (None, _) => format!("{process}: {}", event.message),
         },
     };
     let text = cut(&text, 300);
@@ -188,6 +190,20 @@ mod tests {
         // the quiet event comes back when a finding needs it as evidence
         let evidence = HashSet::from([events[2].id]);
         assert_eq!(AttackTimeline::with_evidence(&events, &evidence).events.len(), 3);
+    }
+
+    #[test]
+    fn a_program_is_described_with_who_started_it() {
+        let started = |who: &str| {
+            let stamp = "msg=audit(1773136800.123:9):";
+            let lines = [
+                format!("type=SYSCALL {stamp} comm=\"id\" {who}"),
+                format!("type=EXECVE {stamp} argc=2 a0=\"id\" a1=\"-u\""),
+            ];
+            describe_event(&parse_lines(lines.iter().map(String::as_str), "t")[0])
+        };
+        assert_eq!(started("auid=4294967295 uid=33"), "www-data ran id -u");
+        assert_eq!(started("AUID=\"alice\" UID=\"root\""), "alice ran as root: id -u");
     }
 
     #[test]

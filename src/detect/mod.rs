@@ -12,6 +12,11 @@ pub mod tools;
 use crate::core::telemetry_event::TelemetryEvent;
 use finding::Finding;
 
+// whether the program an event is about is enough for a finding
+pub fn is_telling(event: &TelemetryEvent) -> bool {
+    !tools::detect(&[event]).is_empty() || !commands::detect(&[event]).is_empty()
+}
+
 // every rule sees the events in time order, so sequences can be trusted
 pub fn detect(events: &[TelemetryEvent]) -> Vec<Finding> {
     let mut ordered: Vec<&TelemetryEvent> = events.iter().collect();

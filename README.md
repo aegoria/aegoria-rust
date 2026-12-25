@@ -8,16 +8,17 @@ it runs as a small http api, follows logs live, or works as a one off command li
 
 ```
 $ aegoria-rust demo --summary
-risk 99/100 (critical), 1096 events
+risk 100/100 (critical), 1195 events
 
-[critical] host takeover on web-prod-01 from 198.51.100.23, 203.0.113.66 (score 93)
+[critical] host takeover on web-prod-01 from 203.0.113.66 (score 92)
   Nov 28 06:56 to 07:02 utc
-  stages: reconnaissance > initial access > privilege escalation > credential access > discovery
+  stages: initial access > privilege escalation > credential access > discovery
   - 06:56:55 password spraying from 203.0.113.66 (T1110.003)
-  - 06:59:08 account names probed from 198.51.100.23 (T1589)
   - 07:00:03 backup logged in on web-prod-01 after a brute force (T1078)
   - 07:00:49 backup gained elevated privileges on web-prod-01 (T1548.003)
-  ...
+  - 07:01:50 nmap ran on web-prod-01 (T1046)
+  - 07:02:41 hydra ran on web-prod-01 (T1110.001)
+  next: treat the account as compromised: end its sessions, reset its credentials, review what it did
 ```
 
 ## getting started
@@ -68,7 +69,13 @@ each finding closes part of the distance to 100, depending on its severity. repe
 
 classic syslog (`Mar 10 10:00:00 host proc[1]: ...`), iso timestamps (current debian, ubuntu and `journalctl -o short-iso`), and rfc 5424. rsyslog's `message repeated n times` is unfolded.
 
-access logs of nginx and apache, in the common and the combined format, as a file or sent to syslog. a request is read the way the server understood it, so `%2e%2e/` is `../`. two things these logs do not say:
+**auditd**, as `/var/log/audit/audit.log` or sent to syslog. it is read for one thing, the programs that were started, because what somebody types into a shell is in no other log. logins and sudo are left to the logs of sshd and sudo, so nothing counts twice. the kernel only notes programs when a rule asks for it, for example in `/etc/audit/rules.d/programs.rules`:
+
+```
+-a always,exit -F arch=b64 -S execve -k programs
+```
+
+**access logs** of nginx and apache, in the common and the combined format, as a file or sent to syslog. a request is read the way the server understood it, so `%2e%2e/` is `../`. two things they do not say:
 
 - **the machine.** a file that names none belongs to the one machine that the logs in the same folder name, or those in the next folder up. when they name several, it is this one. `AEGORIA_LOG_HOST`, or `--host` on the command line, settles it.
 - **who is behind a proxy.** the address is the one that connected. behind a load balancer that is always the same, until the web server is told to trust it (`real_ip` in nginx, `mod_remoteip` in apache).
@@ -107,7 +114,7 @@ the simulator only writes text to the two files, it does not attack anything. th
 | :-- | :-- | :-- |
 | `AEGORIA_SYSLOG_PATH` | `/var/log/syslog` | |
 | `AEGORIA_AUTHLOG_PATH` | `/var/log/auth.log` | |
-| `AEGORIA_EXTRA_LOGS` | none | more files, with commas between them, such as `/var/log/nginx/access.log` |
+| `AEGORIA_EXTRA_LOGS` | none | more files, with commas between them, such as `/var/log/nginx/access.log,/var/log/audit/audit.log` |
 | `AEGORIA_LOG_HOST` | worked out | the machine of logs that name none, see [log formats](#log-formats) |
 | `AEGORIA_HOST` | `127.0.0.1` | |
 | `AEGORIA_PORT` | `3000` | |
