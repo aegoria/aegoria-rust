@@ -11,6 +11,7 @@ cargo run -- demo --summary            # the bundled sample logs, a short summar
 cargo run -- scan /var/log/auth.log    # your own files or folders
 cargo run -- scan old.log --year 2014  # an old log without years in its lines
 cargo run -- scan access.log --host web-01   # a log that does not say which machine it is from
+journalctl -o json | cargo run -- scan -     # what another program writes
 cargo run                              # the api on http://127.0.0.1:3000
 cargo test                             # the tests
 ```
@@ -55,6 +56,7 @@ Mar 10 10:00:05 web-prod-01 sshd[501]: Accepted password for backup from 203.0.1
 other logs look different but end as the same kind of event:
 
 - a line of a web server goes through `src/parser/access.rs`. it does not say which machine wrote it, so `src/collector/hosts.rs` takes the name from the logs beside it.
+- journald knows who wrote an entry, whatever name is on it. `src/parser/journal.rs` only lets a login, an account, a command or an address count when it comes from whoever can know it. for the logins of sshd that is root.
 - auditd writes several lines for every program that was started. `src/parser/audit.rs` puts them together by their number, also when they arrive mixed or some are missing.
 
 ## 4. the rules

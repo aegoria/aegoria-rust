@@ -5,7 +5,7 @@ use std::time::Instant;
 use anyhow::{Context, bail};
 use walkdir::WalkDir;
 
-use aegoria_rust::collector::read_tail;
+use aegoria_rust::collector::{read_stdin, read_tail};
 use aegoria_rust::engine;
 use aegoria_rust::reports::report_builder::SecurityReport;
 use aegoria_rust::threat_intel::intel_engine::IntelEngine;
@@ -18,7 +18,8 @@ usage:
   aegoria-rust                     start the api
   aegoria-rust demo [--summary]    analyze the bundled sample logs
   aegoria-rust scan <path>... [--summary] [--year 2014] [--host web-01]
-                                   analyze log files, or every file in a folder.
+                                   analyze log files, or every file in a folder. - reads what another
+                                   program writes: journalctl -o json | aegoria-rust scan - --summary
                                    --year puts an old log that has no years in the right one.
                                    --host is the machine of logs that name none, such as those of a web server
   aegoria-rust --help | --version
@@ -90,7 +91,18 @@ fn demo_logs() -> anyhow::Result<PathBuf> {
 fn print_report(paths: &[PathBuf], options: &Options) -> anyhow::Result<()> {
     let started = Instant::now();
     let mut sources = Vec::new();
+    let mut read = |path: PathBuf, lines: Vec<String>| {
+        let mut events = engine::parse_lines(lines.iter().map(String::as_str), "cli-scan");
+        if let Some(year) = options.year {
+            engine::set_year(&mut events, year);
+        }
+        sources.push((path, events));
+    };
     for path in paths {
+        if path.as_os_str() == "-" {
+            read(path.clone(), read_stdin()?);
+            continue;
+        }
         if !path.exists() {
             bail!("no such file or folder: {}", path.display());
         }
@@ -99,14 +111,7 @@ fn print_report(paths: &[PathBuf], options: &Options) -> anyhow::Result<()> {
                 continue;
             }
             match read_tail(entry.path(), 0) {
-                Ok(lines) => {
-                    let mut events =
-                        engine::parse_lines(lines.iter().map(String::as_str), "cli-scan");
-                    if let Some(year) = options.year {
-                        engine::set_year(&mut events, year);
-                    }
-                    sources.push((entry.into_path(), events));
-                }
+                Ok(lines) => read(entry.into_path(), lines),
                 Err(e) => eprintln!("skipped: {e:#}"),
             }
         }

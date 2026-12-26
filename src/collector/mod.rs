@@ -60,6 +60,11 @@ pub fn read_tail(path: &Path, max_lines: usize) -> anyhow::Result<Vec<String>> {
     }
 }
 
+// everything another program writes, such as journalctl
+pub fn read_stdin() -> anyhow::Result<Vec<String>> {
+    last_lines(io::stdin().lock(), false, 0).context("cannot read standard input")
+}
+
 // bytes that are not utf8 are replaced, one bad character should not hide a line
 fn last_lines(
     mut reader: impl BufRead,

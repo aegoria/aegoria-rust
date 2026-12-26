@@ -13,7 +13,7 @@ use crate::api::server::ReportStore;
 use crate::collector::hosts::Hosts;
 use crate::collector::read_tail;
 use crate::core::telemetry_event::{Severity, TelemetryEvent};
-use crate::engine::{self, LineParser};
+use crate::engine::{self, LineParser, Sources};
 use crate::reports::report_builder::{ReportMode, SecurityReport};
 use crate::threat_intel::intel_engine::IntelEngine;
 use crate::utils::config::Config;
@@ -101,8 +101,8 @@ impl StreamState {
 // everything seen in this session, up to the limits above. each batch re-analyzes the whole window,
 // so an attack spread over many batches is still seen as one
 pub struct Window {
-    parser: LineParser,
     logs: Vec<Log>,
+    sources: Sources,
     hosts: Hosts,
     events: Vec<TelemetryEvent>,
     report_id: Uuid,
@@ -111,6 +111,7 @@ pub struct Window {
 
 struct Log {
     path: PathBuf,
+    parser: LineParser,
     // the machine it is from, once a line did not say so. it stays, or incidents would change their ids
     host: Option<String>,
 }
@@ -122,9 +123,10 @@ impl Window {
             let lines = read_tail(path, 1_000).unwrap_or_default();
             hosts.learn(path, &engine::parse_lines(lines.iter().map(String::as_str), ""));
         }
+        let log = |path| Log { path, parser: LineParser::new("aegoria-stream"), host: None };
         Self {
-            parser: LineParser::new("aegoria-stream"),
-            logs: logs.into_iter().map(|path| Log { path, host: None }).collect(),
+            logs: logs.into_iter().map(log).collect(),
+            sources: Sources::default(),
             hosts,
             events: Vec::new(),
             report_id: Uuid::new_v4(),
@@ -139,19 +141,19 @@ impl Window {
         intel: &IntelEngine,
     ) -> Option<SecurityReport> {
         let started = Instant::now();
-        let before = self.events.len();
-        for (log, line) in lines {
-            let Some(mut event) = self.parser.parse(line) else { continue };
-            let log = &mut self.logs[*log];
+        let mut batch = Vec::new();
+        for (number, line) in lines {
+            let log = &mut self.logs[*number];
+            let Some(mut event) = log.parser.parse(line) else { continue };
             if event.hostname.is_empty() {
                 let host = log.host.get_or_insert_with(|| self.hosts.of(&log.path));
                 event.hostname.clone_from(host);
             } else {
                 self.hosts.learn(&log.path, std::slice::from_ref(&event));
             }
-            self.events.push(event);
+            batch.push((*number, event));
         }
-        if self.events.len() == before {
+        if !self.sources.add(&mut self.events, batch) {
             return None;
         }
         self.trim();
@@ -181,7 +183,8 @@ impl Window {
         let mut fits = fits.into_iter().rev();
         self.events.retain(|_| fits.next().unwrap_or(false));
         let live: HashSet<Uuid> = self.events.iter().map(|e| e.id).collect();
-        self.parser.retain(&live);
+        self.logs.iter_mut().for_each(|log| log.parser.retain(&live));
+        self.sources.retain(&self.events);
     }
 }
 
@@ -238,6 +241,18 @@ mod tests {
         assert_eq!(second.report_id, first.report_id);
         assert_eq!((first.revision, second.revision), (1, 2));
         assert!(window.update(&[(0, "garbage".into())], &intel).is_none());
+    }
+
+    #[test]
+    fn a_line_in_two_logs_counts_once() {
+        let intel = IntelEngine::new();
+        let mut window = Window::new(vec!["syslog".into(), "auth.log".into()], None);
+        let both = |i: u32| [fail(i), (1, fail(i).1)];
+        let first = window.update(&[both(0), both(1)].concat(), &intel).unwrap();
+        assert_eq!(first.events_processed, 2);
+        // the other log can also come a little later
+        assert!(window.update(&[fail(2)], &intel).is_some());
+        assert!(window.update(&[(1, fail(2).1)], &intel).is_none());
     }
 
     #[test]

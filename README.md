@@ -8,7 +8,7 @@ it runs as a small http api, follows logs live, or works as a one off command li
 
 ```
 $ aegoria-rust demo --summary
-risk 100/100 (critical), 1195 events
+risk 100/100 (critical), 1290 events
 
 [critical] host takeover on web-prod-01 from 203.0.113.66 (score 92)
   Nov 28 06:56 to 07:02 utc
@@ -27,7 +27,7 @@ you need a recent stable rust toolchain (the crate uses the 2024 edition).
 
 ```bash
 cargo run -- demo --summary     # analyze the bundled sample logs
-cargo run -- scan /var/log      # analyze your own files or folders
+cargo run -- scan /var/log      # analyze your own files or folders, - for standard input
 cargo run                       # start the api on 127.0.0.1:3000
 ```
 
@@ -68,6 +68,16 @@ each finding closes part of the distance to 100, depending on its severity. repe
 ### log formats
 
 classic syslog (`Mar 10 10:00:00 host proc[1]: ...`), iso timestamps (current debian, ubuntu and `journalctl -o short-iso`), and rfc 5424. rsyslog's `message repeated n times` is unfolded.
+
+an entry that is in several logs counts once, so three typos stay three.
+
+**journald**, as `journalctl -o json` prints it. debian 12, fedora and others have no `/var/log/syslog` any more, there it is the only place for logins and sudo:
+
+```bash
+journalctl -o json --since yesterday | aegoria-rust scan - --summary
+```
+
+it is the better source on other systems too. a syslog file cannot tell who wrote a line, and with `logger -t sshd` anybody on the machine can make up a login or blame an address. journald notes the user behind every entry, and nobody can choose that. so a login, a new account or an address only counts when root wrote it, sudo and su only when the program is in a folder of the system, and the kernel only when it was the kernel. an entry with a false name is shown as what it is, and its copy in a syslog file does not count either.
 
 **auditd**, as `/var/log/audit/audit.log` or sent to syslog. it is read for one thing, the programs that were started, because what somebody types into a shell is in no other log. logins and sudo are left to the logs of sshd and sudo, so nothing counts twice. the kernel only notes programs when a rule asks for it, for example in `/etc/audit/rules.d/programs.rules`:
 

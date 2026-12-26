@@ -10,6 +10,8 @@ everything the detection engine does, grouped by topic. for how it works step by
 - reads access logs of nginx and apache, with the names of virtual hosts in front or without, as files or through syslog
 - undoes the encodings in web addresses, so a request reads the way the server understood it
 - reads which programs were started, by whom and with which arguments, from auditd
+- reads journald's json, and notices entries in the name of sshd or sudo that somebody else wrote
+- an entry that is in several logs counts once
 - works out which machine a log is from when its lines do not say it, or takes the name you give with `--host`
 - `--year` sets the year for old logs whose lines do not say it
 - reads the newest 20,000 lines of each file by default, or all of them if you ask
@@ -88,6 +90,7 @@ order matters in every rule. someone who logs in and then mistypes a password is
 
 - `aegoria-rust demo --summary` analyzes the bundled sample logs
 - `aegoria-rust scan /var/log` analyzes your own files or folders
+- `journalctl -o json | aegoria-rust scan -` analyzes what another program writes
 - without `--summary` you get the full report as json, ready for other tools
 
 ### http api

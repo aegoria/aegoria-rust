@@ -108,6 +108,9 @@ pub struct TelemetryEvent {
     // syslog collapses duplicates into "message repeated n times", this keeps the real count
     #[serde(default = "one")]
     pub repeat_count: u32,
+    // journald says that it was not written by the program whose name is on it
+    #[serde(skip)]
+    pub is_forged: bool,
 
     // everything after the process tag
     #[serde(default)]
@@ -152,6 +155,7 @@ impl TelemetryEvent {
             command: None,
             request: None,
             repeat_count: 1,
+            is_forged: false,
             message: String::new(),
             raw_log,
         }

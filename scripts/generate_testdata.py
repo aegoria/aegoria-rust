@@ -2,15 +2,16 @@
 """generate the synthetic logs used by `cargo run -- demo` and the dataset tests.
 
 linux, macos and windows are syslog lines, web is an online shop: the access log of its web server, and what auditd
-noted on the same machine. each folder mixes quiet background noise with one attack story so the pipeline has
-something real to find. output is deterministic (fixed seed), and all addresses come from the ranges reserved for
-documentation.
+and journald noted on the same machine. each folder mixes quiet background noise with one attack story so the
+pipeline has something real to find. output is deterministic (fixed seed), and all addresses are private ones or come
+from the ranges reserved for documentation.
 
 usage: python scripts/generate_testdata.py
 """
 
 from __future__ import annotations
 
+import json
 import random
 import shlex
 from datetime import datetime, timedelta, timezone
@@ -146,6 +147,8 @@ def windows() -> None:
 # an online shop. a stranger looks for pages that do not exist, tries the usual attacks, finds an upload that
 # takes scripts as well as pictures, and sends commands to the script
 INTRUDER = "203.0.113.50"
+# the person who looks after the shop, over a vpn. the engine's list of bad addresses has the ranges for documentation
+MARIA = "10.8.0.20"
 SHOP = "shop-01"
 SCRIPT = "/uploads/avatars/me.php"
 UPLOADS = "/var/www/html/uploads/avatars"
@@ -214,7 +217,7 @@ def shop_visits(log: AccessLog, rng: random.Random) -> None:
     for minute in range(0, 8 * 60, 10):
         log.add(at(6, 0) + timedelta(minutes=minute), "192.0.2.10", "GET /health HTTP/1.1", 200, 2, "uptime-check/2.1")
     for minute in (12, 14, 19):
-        log.add(at(8, minute), "192.0.2.20", "GET /backoffice/orders HTTP/1.1", 200, 22107, agents[0], "maria")
+        log.add(at(8, minute), MARIA, "GET /backoffice/orders HTTP/1.1", 200, 22107, agents[0], "maria")
     # what reaches every server on the internet: a connection that says nothing, and one that speaks tls to the wrong port
     log.add(at(7, 41, 3), "198.51.100.200", "-", 408, "-", "-")
     log.add(at(7, 41, 9), "198.51.100.200", "\\x16\\x03\\x01\\x05\\xa8\\x01", 400, 484, "-")
@@ -252,6 +255,7 @@ def web() -> None:
     for minute, command in TYPED:
         target = f"{SCRIPT}?cmd={quote_plus(command)}"
         log.add(at(10, minute, 12), INTRUDER, f"GET {target} HTTP/1.1", 200, 40 + rng.randint(10, 900), agent)
+    log.add(at(10, 41, 51), INTRUDER, f"GET {SCRIPT}?say=1 HTTP/1.1", 200, 0, agent)
     log.write(ROOT / "web" / "access.log")
 
 
@@ -366,11 +370,107 @@ def web_commands() -> None:
     log.write(ROOT / "web" / "audit.log")
 
 
+class Journal:
+    """journald on the shop's machine, as `journalctl -o json` prints it"""
+
+    IDS = {"root": 0, "www-data": 33, "maria": 1000}
+    FILES = {
+        "cron": "/usr/sbin/cron",
+        "passwd": "/usr/bin/passwd",
+        "php-fpm8.2": "/usr/sbin/php-fpm8.2",
+        "sshd": "/usr/sbin/sshd",
+        "sudo": "/usr/bin/sudo",
+        "systemd": "/usr/lib/systemd/systemd",
+        "useradd": "/usr/sbin/useradd",
+    }
+
+    def __init__(self, rng: random.Random) -> None:
+        self.rng = rng
+        self.boot = f"{rng.getrandbits(128):032x}"
+        self.entries: list[tuple[datetime, dict]] = []
+
+    def add(self, t: datetime, name: str, message: str | list | None, user: str = "root", program: str = "", via: str = "syslog") -> None:
+        t += timedelta(microseconds=self.rng.randint(0, 999_999))
+        micros = (t - datetime(1970, 1, 1)) // timedelta(microseconds=1)
+        pid, uid = str(self.rng.randint(900, 32000)), str(self.IDS[user])
+        entry = {
+            "__CURSOR": f"s={self.boot};i={len(self.entries) + 40961:x};t={micros:x};x={self.rng.getrandbits(64):x}",
+            "__REALTIME_TIMESTAMP": str(micros + self.rng.randint(15, 90)),
+            "__MONOTONIC_TIMESTAMP": str(micros - 1795900000000000),
+            "_BOOT_ID": self.boot,
+            "_HOSTNAME": SHOP,
+            "_TRANSPORT": via,
+            "PRIORITY": "4" if via == "kernel" else "6",
+            "SYSLOG_IDENTIFIER": name,
+            "MESSAGE": message,
+            "_SOURCE_REALTIME_TIMESTAMP": str(micros),
+        }
+        if via != "kernel":
+            # what starts with _ is from journald itself
+            program = program or name
+            entry |= {"SYSLOG_PID": pid, "_PID": pid, "_UID": uid, "_GID": uid, "_COMM": program, "_EXE": self.FILES[program]}
+        self.entries.append((t, entry))
+
+    def write(self, path: Path) -> None:
+        lines = [json.dumps(entry) for _, entry in sorted(self.entries, key=lambda e: e[0])]
+        path.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
+
+
+def web_journal() -> None:
+    rng = random.Random(1203)
+    log = Journal(rng)
+    for hour in range(6, 14):
+        for minute in (9, 39):
+            log.add(at(hour, minute, 2), "systemd", "Finished phpsessionclean.service - Clean php session files.")
+        for user, command in (("root", "cd / && run-parts --report /etc/cron.hourly"), ("www-data", "php /var/www/html/cron.php > /dev/null 2>&1")):
+            t = at(hour, 17, 1)
+            log.add(t, "CRON", f"pam_unix(cron:session): session opened for user {user}(uid={Journal.IDS[user]}) by (uid=0)", program="cron")
+            log.add(t + timedelta(seconds=1), "CRON", f"({user}) CMD ({command})", program="cron")
+            log.add(t + timedelta(seconds=3), "CRON", f"pam_unix(cron:session): session closed for user {user}", program="cron")
+        scanner = f"198.51.100.{rng.randint(120, 199)}"
+        port = rng.choice([23, 445, 3389, 6379])
+        log.add(
+            at(hour, rng.randint(20, 58)), "kernel",
+            f"[UFW BLOCK] IN=eth0 OUT= SRC={scanner} DST=192.0.2.80 LEN=40 TTL=241 PROTO=TCP SPT={rng.randint(30000, 60000)} DPT={port} SYN",
+            via="kernel",
+        )
+    # what a program prints does not have to be text. then it comes as a list of bytes, and not at all when it is long
+    log.add(at(7, 12, 40), "shop", list("order 4711 paid by Zo\u00eb".encode("latin-1")), user="www-data", program="php-fpm8.2", via="stdout")
+    log.add(at(7, 13, 5), "shop", None, user="www-data", program="php-fpm8.2", via="stdout")
+    for minute, port in ((33, 53122), (34, 53140)):
+        log.add(at(7, minute, 9), "sshd", f"Invalid user admin from 198.51.100.200 port {port}")
+        log.add(at(7, minute, 10), "sshd", f"Connection closed by invalid user admin 198.51.100.200 port {port} [preauth]")
+
+    key = "ED25519 SHA256:2wq1Zc0n8mJb7y5Tq9r3uV6xK4hD1sFgLpEaRtYiOo8"
+    log.add(at(8, 4, 18), "sshd", f"Accepted publickey for maria from {MARIA} port 51514 ssh2: {key}")
+    log.add(at(8, 4, 19), "sshd", "pam_unix(sshd:session): session opened for user maria(uid=1000) by maria(uid=0)")
+    log.add(at(8, 7, 20), "sudo", "    maria : TTY=pts/0 ; PWD=/home/maria ; USER=root ; COMMAND=/usr/bin/systemctl reload apache2", user="maria")
+    log.add(at(8, 7, 21), "sudo", "pam_unix(sudo:session): session opened for user root(uid=0) by maria(uid=1000)")
+    log.add(at(8, 7, 23), "systemd", "Reloaded apache2.service - The Apache HTTP Server.")
+    # after the login sshd goes on as the user, and root closes the session
+    log.add(at(8, 52, 6), "sshd", f"Received disconnect from {MARIA} port 51514:11: disconnected by user", user="maria")
+    log.add(at(8, 52, 7), "sshd", f"Disconnected from user maria {MARIA} port 51514", user="maria")
+    log.add(at(8, 52, 8), "sshd", "pam_unix(sshd:session): session closed for user maria")
+
+    who = f"www-data : TTY=pts/1 ; PWD={UPLOADS} ; USER=root ; COMMAND="
+    log.add(at(10, 28, 30), "sudo", f" {who}list", user="www-data")
+    log.add(at(10, 31, 30), "sudo", f" {who}/usr/bin/{' '.join(BACKUP)}", user="www-data")
+    log.add(at(10, 31, 31), "sudo", "pam_unix(sudo:session): session opened for user root(uid=0) by (uid=33)")
+    log.add(at(10, 35, 30), "useradd", "new user: name=support, UID=0, GID=0, home=/root, shell=/bin/bash, from=/dev/pts/1")
+    log.add(at(10, 36, 34), "passwd", "pam_unix(passwd:chauthtok): password changed for support")
+    log.add(at(10, 38, 10), "sshd", f"Accepted password for support from {INTRUDER} port 40122 ssh2")
+    log.add(at(10, 38, 11), "sshd", "pam_unix(sshd:session): session opened for user support(uid=0) by support(uid=0)")
+    # an entry that points at somebody else. the script on the website wrote it, with syslog() in the name of sshd
+    log.add(at(10, 41, 52), "sshd", f"Accepted publickey for maria from {MARIA} port 51702 ssh2: {key}", user="www-data", program="php-fpm8.2")
+    log.write(ROOT / "web" / "journal.json")
+
+
 if __name__ == "__main__":
     linux()
     macos()
     windows()
     web()
     web_commands()
+    web_journal()
     total = sum(len(p.read_text().splitlines()) for p in ROOT.rglob("*") if p.is_file())
     print(f"wrote {total} lines into {ROOT}")

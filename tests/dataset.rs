@@ -1,6 +1,7 @@
 // the sample logs, end to end: every planted attack is found and nothing else is
 
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use aegoria_rust::collector::read_tail;
@@ -99,10 +100,52 @@ fn what_an_intruder_does_on_a_web_server_is_seen() {
     assert_eq!(events.iter().filter(|e| e.username.is_none()).count(), 1);
     assert!(events.iter().all(|e| e.hostname == "shop-01"));
 
+    // the new account is in the log of auditd and in the journal
     let report = report(&["web"]);
-    assert_eq!(rules(&report), ["account_created", "credential_file_access", "reverse_shell"]);
+    assert_eq!(
+        rules(&report),
+        [
+            "account_created",
+            "account_created",
+            "credential_file_access",
+            "login_from_listed_address",
+            "reverse_shell",
+        ]
+    );
     assert_eq!(report.incidents.len(), 1);
     assert_eq!(report.incidents[0].hosts, ["shop-01"]);
+}
+
+#[test]
+fn the_journal_knows_who_wrote_an_entry() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/web/journal.json");
+    let lines = read_tail(&path, 0).unwrap();
+    let events = engine::parse_lines(lines.iter().map(String::as_str), "test");
+    assert_eq!(events.len(), lines.len());
+    let logins: Vec<_> = events
+        .iter()
+        .filter(|e| e.is_successful_login())
+        .map(|e| (e.username.as_deref().unwrap(), e.source_ip.as_deref().unwrap()))
+        .collect();
+    // maria did not come a second time. that was the intruder's script
+    assert_eq!(logins, [("maria", "10.8.0.20"), ("support", "203.0.113.50")]);
+    let made_up: Vec<_> = events.iter().filter(|e| e.is_forged).collect();
+    assert_eq!(made_up.len(), 1);
+    assert_eq!(made_up[0].process_name.as_deref(), Some("php-fpm8.2"));
+}
+
+#[test]
+fn the_readme_shows_what_the_demo_prints() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = std::fs::read_to_string(root.join("README.md")).unwrap().replace("\r\n", "\n");
+    let shown = readme.split("demo --summary\n").nth(1).unwrap().split("```").next().unwrap();
+    let demo = Command::new(env!("CARGO_BIN_EXE_aegoria-rust"))
+        .args(["demo", "--summary"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(demo.stdout).unwrap();
+    assert!(printed.starts_with(shown), "it prints\n{printed}");
 }
 
 #[test]
