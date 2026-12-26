@@ -79,6 +79,8 @@ journalctl -o json --since yesterday | aegoria-rust scan - --summary
 
 it is the better source on other systems too. a syslog file cannot tell who wrote a line, and with `logger -t sshd` anybody on the machine can make up a login or blame an address. journald notes the user behind every entry, and nobody can choose that. so a login, a new account or an address only counts when root wrote it, sudo and su only when the program is in a folder of the system, and the kernel only when it was the kernel. an entry with a false name is shown as what it is, and its copy in a syslog file does not count either.
 
+for sudo and su this is weaker. whoever may open a namespace of their own, which many systems allow everybody, can put a program of theirs into that folder and write any name into the text. so the line of an entry that is not root's shows the number of its user, to compare.
+
 **auditd**, as `/var/log/audit/audit.log` or sent to syslog. it is read for one thing, the programs that were started, because what somebody types into a shell is in no other log. logins and sudo are left to the logs of sshd and sudo, so nothing counts twice. the kernel only notes programs when a rule asks for it, for example in `/etc/audit/rules.d/programs.rules`:
 
 ```

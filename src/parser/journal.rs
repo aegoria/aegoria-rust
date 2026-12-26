@@ -112,13 +112,17 @@ impl Entry {
     }
 }
 
-// the way journalctl prints it with -o short-iso-precise. the json has thirty more fields, and nobody can read it
+// the way journalctl prints it with -o short-iso-precise, and who wrote it unless that was root. the text of sudo may
+// name somebody else
 impl fmt::Display for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let time = self.timestamp.to_rfc3339_opts(SecondsFormat::Micros, false);
         write!(f, "{time} {} {}", self.hostname, self.name)?;
         if let Some(pid) = self.pid {
             write!(f, "[{pid}]")?;
+        }
+        if let Some(uid) = self.uid.filter(|uid| *uid != 0) {
+            write!(f, " (_UID={uid})")?;
         }
         write!(f, ": {}", self.message)
     }
@@ -221,6 +225,8 @@ mod tests {
         assert!(entry(kernel).to_string().contains(" web kernel: "));
         let nameless = entry(json!({ "_COMM": null, "SYSLOG_IDENTIFIER": null }));
         assert!(nameless.to_string().contains(" web unknown[811]: "));
+        let typed = json!({ "_UID": "1000", "SYSLOG_IDENTIFIER": "sudo", "MESSAGE": "maria : x" });
+        assert!(entry(typed).to_string().ends_with(" web sudo[811] (_UID=1000): maria : x"));
     }
 
     #[test]
