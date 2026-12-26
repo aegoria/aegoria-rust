@@ -2,17 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::finding::{Finding, capped, list, stable_id, unique};
+use super::finding::{Finding, capped, list, max_gap, stable_id, unique};
 use super::mitre::tactic_rank;
 use crate::core::telemetry_event::Severity;
-
-// findings on one host further apart than this are treated as separate stories
-fn max_gap() -> Duration {
-    Duration::hours(2)
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Incident {
@@ -272,6 +267,8 @@ fn summary(findings: &[&Finding]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use chrono::Duration;
+
     use super::*;
     use crate::engine::parse_lines;
 

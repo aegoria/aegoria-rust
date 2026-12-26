@@ -1,7 +1,8 @@
 use tracing::{info, warn};
 
 use crate::core::telemetry_event::{EventType, TelemetryEvent};
-use crate::detect::{self, finding::Finding, incident, tools};
+use crate::detect::finding::{Finding, carry_on};
+use crate::detect::{self, incident, tools};
 
 use super::{AnalysisResult, Analyzer};
 
@@ -21,8 +22,11 @@ const SEQUENCES: &[&str] = &[
 ];
 
 impl Analyzer for BehaviorEngine {
-    fn analyze(&self, events: &[TelemetryEvent]) -> AnalysisResult {
+    fn analyze(&self, events: &[TelemetryEvent], before: Vec<Finding>) -> AnalysisResult {
         let mut findings = detect::detect(events);
+        if !before.is_empty() {
+            carry_on(&mut findings, before);
+        }
         let findings_left_out = findings.len().saturating_sub(MAX_FINDINGS);
         if findings_left_out > 0 {
             warn!("too many findings, the {findings_left_out} least severe ones are left out");
@@ -65,7 +69,7 @@ mod tests {
 
     #[test]
     fn empty_events_produce_empty_result() {
-        let result = BehaviorEngine.analyze(&[]);
+        let result = BehaviorEngine.analyze(&[], Vec::new());
         assert_eq!(result.failed_logins, 0);
         assert_eq!(result.privilege_escalations, 0);
         assert!(result.suspicious_processes.is_empty());

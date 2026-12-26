@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use chrono::TimeDelta;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout_at};
@@ -12,7 +13,9 @@ use uuid::Uuid;
 use crate::api::server::ReportStore;
 use crate::collector::hosts::Hosts;
 use crate::collector::read_tail;
-use crate::core::telemetry_event::{Severity, TelemetryEvent};
+use crate::core::telemetry_event::{Request, Severity, TelemetryEvent};
+use crate::detect::finding::Finding;
+use crate::detect::incident::Incident;
 use crate::engine::{self, LineParser, Sources};
 use crate::reports::report_builder::{ReportMode, SecurityReport};
 use crate::threat_intel::intel_engine::IntelEngine;
@@ -24,9 +27,14 @@ const BATCH_SIZE: usize = 500;
 const BATCH_TIMEOUT: Duration = Duration::from_millis(1000);
 // routine events only matter for context, anything louder is kept as long as possible so that a
 // slow attack stays visible from its first step. a flood of very long lines fills them sooner.
-// each kind of log has its own room for the routine, or the visitors of a website would push out all the rest
+// each kind of log has rooms of its own, or whoever is busy with a website would push out all the rest
 const QUIET: Room = Room { events: 5_000, bytes: 16 * 1024 * 1024 };
-const LOUD: Room = Room { events: 20_000, bytes: 64 * 1024 * 1024 };
+const LOUD: Room = Room { events: 20_000, bytes: 32 * 1024 * 1024 };
+
+// a page that was refused is no news, twenty in a row are
+fn is_routine(event: &TelemetryEvent) -> bool {
+    event.severity == Severity::Info && !event.request.as_ref().is_some_and(Request::was_denied)
+}
 
 #[derive(Clone, Copy)]
 struct Room {
@@ -105,6 +113,10 @@ pub struct Window {
     sources: Sources,
     hosts: Hosts,
     events: Vec<TelemetryEvent>,
+    // of the last report. as long as every event is still here they are only looked for again, but once
+    // something did not fit any more, they know things that the rest does not show
+    findings: Vec<Finding>,
+    is_full: bool,
     report_id: Uuid,
     revision: u64,
 }
@@ -129,6 +141,8 @@ impl Window {
             sources: Sources::default(),
             hosts,
             events: Vec::new(),
+            findings: Vec::new(),
+            is_full: false,
             report_id: Uuid::new_v4(),
             revision: 0,
         }
@@ -157,7 +171,9 @@ impl Window {
             return None;
         }
         self.trim();
-        let mut report = engine::analyze(&mut self.events, intel, started);
+        let before = if self.is_full { self.settled() } else { Vec::new() };
+        let mut report = engine::analyze_again(&mut self.events, before, intel, started);
+        self.findings = self.unfinished(&report);
         self.revision += 1;
         report.report_id = self.report_id;
         report.revision = self.revision;
@@ -165,21 +181,45 @@ impl Window {
         Some(report)
     }
 
+    // what stays found, whatever is left of it. only what a website sent is judged by everything else it sends, and
+    // that can still turn out to be nothing
+    fn settled(&mut self) -> Vec<Finding> {
+        let live: HashSet<Uuid> = self.events.iter().map(|e| e.id).collect();
+        let mut findings = std::mem::take(&mut self.findings);
+        findings.retain(|f| {
+            !f.rule.starts_with("web_") || f.event_ids.iter().any(|id| !live.contains(id))
+        });
+        findings
+    }
+
+    // without the attacks that are over and have nothing left in here
+    fn unfinished(&self, report: &SecurityReport) -> Vec<Finding> {
+        let times = || self.events.iter().map(|e| e.timestamp);
+        let (Some(oldest), Some(newest)) = (times().min(), times().max()) else { return vec![] };
+        let is_over =
+            |i: &&Incident| i.last_seen < oldest && newest - i.last_seen > TimeDelta::days(1);
+        let over: HashSet<&String> =
+            report.incidents.iter().filter(is_over).flat_map(|i| &i.finding_ids).collect();
+        report.findings.iter().filter(|f| !over.contains(&f.id)).cloned().collect()
+    }
+
     fn trim(&mut self) {
-        let (mut quiet, mut loud) = (HashMap::new(), LOUD);
+        let mut rooms = HashMap::new();
         // from the newest back, so what does not fit is the oldest
         let fits: Vec<bool> = self
             .events
             .iter()
             .rev()
-            .map(|e| match e.severity {
-                Severity::Info => quiet.entry(e.source).or_insert(QUIET).admit(e),
-                _ => loud.admit(e),
+            .map(|e| {
+                let is_quiet = is_routine(e);
+                let room = rooms.entry((e.source, is_quiet));
+                room.or_insert(if is_quiet { QUIET } else { LOUD }).admit(e)
             })
             .collect();
         if fits.iter().all(|fits| *fits) {
             return;
         }
+        self.is_full = true;
         let mut fits = fits.into_iter().rev();
         self.events.retain(|_| fits.next().unwrap_or(false));
         let live: HashSet<Uuid> = self.events.iter().map(|e| e.id).collect();
@@ -294,6 +334,88 @@ mod tests {
         let report = window.update(&visits, &intel).unwrap();
         assert_eq!(report.events_processed, 2 * QUIET.events + 6);
         assert_eq!(report.incidents.len(), 1);
+    }
+
+    // minutes after nine in the morning on one of the days in march
+    fn ssh(day: u32, second: usize, rest: &str) -> Line {
+        let (hour, minute, second) = (9 + second / 3600, second / 60 % 60, second % 60);
+        (0, format!("Mar {day} {hour:02}:{minute:02}:{second:02} web sshd[{second}]: {rest}"))
+    }
+
+    #[test]
+    fn an_attack_bigger_than_the_window_stays_the_same() {
+        let intel = IntelEngine::new();
+        let mut window = window();
+        let guess = |i: usize| ssh(10, i, "Failed password for root from 9.9.9.9 port 1 ssh2");
+        // the way in and what came of it. all of this is pushed out by what follows
+        let mut lines: Vec<Line> = (0..6).map(guess).collect();
+        lines.push(ssh(10, 8, "Accepted password for root from 9.9.9.9 port 1 ssh2"));
+        let first = window.update(&lines, &intel).unwrap();
+        assert_eq!(first.incidents.len(), 1);
+
+        window.update(&(10..LOUD.events + 10).map(guess).collect::<Vec<_>>(), &intel);
+        for more in 0..3 {
+            let report = window.update(&[guess(LOUD.events + 10 + more)], &intel).unwrap();
+            assert!(window.events.iter().all(|e| e.timestamp > first.incidents[0].last_seen));
+            assert_eq!(report.incidents.len(), 1);
+            assert_eq!(report.incidents[0].id, first.incidents[0].id);
+            assert_eq!(report.incidents[0].title, first.incidents[0].title);
+            assert_eq!(report.findings.len(), first.findings.len());
+        }
+    }
+
+    #[test]
+    fn an_old_attack_goes_quietly() {
+        let intel = IntelEngine::new();
+        let mut window = window();
+        let old = |i: usize| ssh(10, i, "Failed password for root from 9.9.9.9 port 1 ssh2");
+        let new = |i: usize| ssh(12, i, "Failed password for root from 8.8.4.4 port 1 ssh2");
+        let first = window.update(&(0..100).map(old).collect::<Vec<_>>(), &intel).unwrap();
+        // half of it is pushed out by an attack two days later, one event after the other
+        window.update(&(0..LOUD.events - 50).map(new).collect::<Vec<_>>(), &intel);
+        let ids = |report: &SecurityReport| -> Vec<String> {
+            report.incidents.iter().map(|i| i.id.clone()).collect()
+        };
+        for more in 0..2 {
+            let report = window.update(&[new(LOUD.events + more)], &intel).unwrap();
+            assert_eq!(report.incidents.len(), 2);
+            assert!(ids(&report).contains(&first.incidents[0].id));
+        }
+        // and with the last one it is gone
+        let rest: Vec<Line> = (0..60).map(|i| new(LOUD.events + 10 + i)).collect();
+        window.update(&rest, &intel);
+        let last = window.update(&[new(LOUD.events + 80)], &intel).unwrap();
+        assert_eq!(last.incidents.len(), 1);
+        assert!(!ids(&last).contains(&first.incidents[0].id));
+    }
+
+    #[test]
+    fn a_finding_can_still_turn_out_to_be_nothing() {
+        let intel = IntelEngine::new();
+        let mut window = window();
+        let get = |second: u32, ip: &str, size: u32| {
+            let target = if ip == "9.9.9.9" { "/item?id=1+or+1=1" } else { "/item?id=1" };
+            let time = format!("10/Mar/2026:10:00:{second:02} +0000");
+            (
+                1,
+                format!(
+                    r#"{ip} - - [{time}] "GET {target} HTTP/1.1" 200 {size} "-" "Mozilla/5.0""#
+                ),
+            )
+        };
+        let rules = |report: &SecurityReport| -> Vec<String> {
+            report.findings.iter().map(|f| f.rule.clone()).collect()
+        };
+        let noise: Vec<Line> =
+            (0..=QUIET.events).map(|i| (0, format!("Mar 10 09:00:00 web cron[{i}]: x"))).collect();
+        window.update(&noise, &intel);
+        assert!(window.is_full);
+        let first = window.update(&[get(1, "9.9.9.9", 5_000)], &intel).unwrap();
+        assert_eq!(rules(&first), ["web_attack_answered"]);
+        // everybody gets the same answer
+        let visits = [get(2, "8.8.4.4", 5_000), get(3, "8.8.4.4", 5_010)];
+        let second = window.update(&visits, &intel).unwrap();
+        assert_eq!(rules(&second), ["web_attack_refused"]);
     }
 
     #[test]

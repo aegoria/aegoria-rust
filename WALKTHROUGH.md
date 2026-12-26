@@ -99,6 +99,8 @@ every event, finding and incident gets an id computed from its content. so:
 - an incident keeps its id while the attack is still growing
 - the dashboard can tell what it already has, and never shows anything twice
 
+the start of an attack is part of its id. in live mode a flood pushes that start out of the memory at some point, and every new line would make a new attack of the rest. so what was found earlier is handed on from one look to the next (`carry_on` in `src/detect/finding.rs`): the same activity that goes on is the same finding, only longer.
+
 ## 8. live mode
 
 ```bash

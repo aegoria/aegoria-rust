@@ -22,5 +22,6 @@ pub struct AnalysisResult {
 
 // analysis engine trait
 pub trait Analyzer {
-    fn analyze(&self, events: &[TelemetryEvent]) -> AnalysisResult;
+    // before is what was found earlier, in a log that has grown since
+    fn analyze(&self, events: &[TelemetryEvent], before: Vec<Finding>) -> AnalysisResult;
 }

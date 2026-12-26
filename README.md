@@ -140,6 +140,8 @@ curl -s http://127.0.0.1:3000/incidents
 
 the simulator only writes text to the two files, it does not attack anything. the stream survives log rotation and looks at the whole session at once, so a slow attack is still seen from its first step.
 
+on a busy machine the session is the last 20,000 events of each kind of log that could matter, and 5,000 of the routine around them. an attack that is bigger than that stays one incident with its beginning and its id. only its numbers are then a minimum, because nobody can say any more which of the old attempts were counted already.
+
 ## configuration
 
 | variable | default | |

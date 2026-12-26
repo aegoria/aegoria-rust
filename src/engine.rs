@@ -13,6 +13,7 @@ use crate::analyzer::behavior_engine::BehaviorEngine;
 use crate::collector::hosts::Hosts;
 use crate::core::log_source::LogSource;
 use crate::core::telemetry_event::{EventType, Severity, TelemetryEvent};
+use crate::detect::finding::Finding;
 use crate::parser::access::parse_access;
 use crate::parser::audit::{AuditParser, is_audit};
 use crate::parser::auth_parser::AuthParser;
@@ -281,8 +282,18 @@ pub fn analyze(
     intel: &IntelEngine,
     started: Instant,
 ) -> SecurityReport {
+    analyze_again(events, Vec::new(), intel, started)
+}
+
+// before is what was found earlier, in a log that has grown since
+pub fn analyze_again(
+    events: &mut [TelemetryEvent],
+    before: Vec<Finding>,
+    intel: &IntelEngine,
+    started: Instant,
+) -> SecurityReport {
     intel.enrich_batch(events);
-    let analysis = BehaviorEngine.analyze(events);
+    let analysis = BehaviorEngine.analyze(events, before);
     let risk = ScoringEngine.score(&analysis);
     let recommendations = RecommendationEngine.generate(&analysis);
     SecurityReport::build_with_latency(
