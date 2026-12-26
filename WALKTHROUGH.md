@@ -10,6 +10,8 @@ the engine of aegoria: it reads log files and finds attacks in them. this is a s
 cargo run -- demo --summary            # the bundled sample logs, a short summary
 cargo run -- scan /var/log/auth.log    # your own files or folders
 cargo run -- scan old.log --year 2014  # an old log without years in its lines
+cargo run -- scan access.log --host web-01   # a log that does not say which machine it is from
+journalctl -o json | cargo run -- scan -     # what another program writes
 cargo run                              # the api on http://127.0.0.1:3000
 cargo test                             # the tests
 ```
@@ -51,25 +53,35 @@ Mar 10 10:00:05 web-prod-01 sshd[501]: Accepted password for backup from 203.0.1
 | score | `src/risk/scoring_engine.rs` | the incident and the report get a score from 0 to 100 |
 | report | `src/reports/report_builder.rs` | everything goes out as json, to the terminal or the api |
 
+other logs look different but end as the same kind of event:
+
+- a line of a web server goes through `src/parser/access.rs`. it does not say which machine wrote it, so `src/collector/hosts.rs` takes the name from the logs beside it.
+- journald knows who wrote an entry, whatever name is on it. `src/parser/journal.rs` only lets a login, an account, a command or an address count when it comes from whoever can know it. for the logins of sshd that is root.
+- auditd writes several lines for every program that was started. `src/parser/audit.rs` puts them together by their number, also when they arrive mixed or some are missing.
+
 ## 4. the rules
 
 all rules live in `src/detect/`. each one has a name, a severity, an att&ck stage and technique, and advice on what to do.
 
 | file | finds |
 | :-- | :-- |
-| `auth.rs` | brute force, password spraying, slow guessing, probing for account names, a login that works after an attack, a login from a listed address, risky sudo, a web server becoming another user |
+| `auth.rs` | brute force, password spraying, slow guessing, probing for account names, a login that works after an attack, a login from a listed address, risky sudo, a web server becoming another user, log entries in a false name |
+| `web.rs` | scans of a website, attacks on known holes and whether the server answered, web shells, what the account of the web server runs |
 | `commands.rs` | reverse shells, downloads run straight away, deleted logs and history, reading password hashes, new accounts, admin group changes, ssh keys, cron changes, a firewall turned off |
+| `command_line.rs` | finds nothing itself. it takes a line apart into the programs it starts, also behind `sudo`, `sh -c`, pipes, loops and quotes, for the files around it |
 | `tools.rs` | scanners, password crackers, exploit kits, raw network pipes |
 | `network.rs` | port scans and traffic on ports that shells like to use, from firewall lines |
 | `mitre.rs` | the names and stages of every att&ck technique used, following att&ck 20 |
 
 **order matters.** rules see events in time order. someone who logs in and then mistypes a password is not an intruder. guessing *before* a login that works is.
 
+**looking is not changing.** auditd logs every program, and most of them only look at the files these rules are about: `ls`, `stat`, the checks in cron. so `commands.rs` knows which programs show a file and which can change it, and that packages clean up rotated logs. its tests have an ordinary day of an administrator next to the commands of an attacker.
+
 ## 5. how findings become incidents
 
 two findings belong to the same incident when they happen close together and share a host, or a source address.
 
-one exception, learned from real logs: a server on the internet is guessed at by hundreds of strangers a day. when three or more strangers **only guessed** on the same host and day, they become one **background** incident instead of hundreds of attacks. it is at most medium and never scores above 30. one or two strangers stay incidents of their own, but they are at most medium too, since nobody got in. if one of them gets in, that becomes a real incident.
+one exception, learned from real logs: a server on the internet is guessed at by hundreds of strangers a day. when three or more strangers **only guessed** on the same host and day, they become one **background** incident instead of hundreds of attacks. it is at most medium and never scores above 30. one or two strangers stay incidents of their own, but they are at most medium too, since nobody got in. if one of them gets in, that becomes a real incident. strangers who only tried things on a website are treated the same way, and there a single one with fewer than five strange requests is background too.
 
 | without this | with this |
 | :-- | :-- |
@@ -86,6 +98,8 @@ every event, finding and incident gets an id computed from its content. so:
 - scanning the same log twice gives the same ids
 - an incident keeps its id while the attack is still growing
 - the dashboard can tell what it already has, and never shows anything twice
+
+the start of an attack is part of its id. in live mode a flood pushes that start out of the memory at some point, and every new line would make a new attack of the rest. so what was found earlier is handed on from one look to the next (`carry_on` in `src/detect/finding.rs`): the same activity that goes on is the same finding, only longer.
 
 ## 8. live mode
 
@@ -106,6 +120,8 @@ the stream follows the files as they grow, survives log rotation, and keeps the 
 | get | `/report` | the latest report |
 | get | `/incidents`, `/findings`, `/timeline` | parts of it |
 | post | `/stream/start`, `/stream/stop` | follow the logs live |
+
+only programs on the same machine get an answer. when the engine runs somewhere else, it and everyone who calls it share a secret, `AEGORIA_SERVICE_TOKEN`.
 
 ## 10. explaining it in one minute
 

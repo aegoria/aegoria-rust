@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,6 +11,7 @@ use tracing::{info, warn};
 
 use super::server::{AppState, version};
 use crate::collector::read_tail;
+use crate::collector::volume::{Volume, busiest};
 use crate::engine;
 use crate::reports::report_builder::SecurityReport;
 
@@ -57,6 +57,7 @@ pub async fn docs() -> Json<Value> {
 }
 
 pub async fn post_scan(State(state): State<AppState>) -> Result<Json<Value>, Failure> {
+    let _one_at_a_time = state.scanning.lock().await;
     let started = Instant::now();
     let config = state.config.clone();
     let intel = state.intel.clone();
@@ -64,39 +65,47 @@ pub async fn post_scan(State(state): State<AppState>) -> Result<Json<Value>, Fai
     // file reads and analysis are blocking work, keep them off the async threads
     let result = tokio::task::spawn_blocking(move || {
         let mut lines_collected = 0;
-        let mut sources = Vec::new();
-        for path in [&config.syslog_path, &config.authlog_path] {
-            match read_tail(Path::new(path), config.max_scan_lines) {
+        let (mut sources, mut logs) = (Vec::new(), Vec::new());
+        let mut unreadable = Vec::new();
+        for path in config.logs() {
+            match read_tail(path, config.max_scan_lines) {
                 Ok(lines) => {
                     lines_collected += lines.len();
-                    sources.push(engine::parse_lines(
-                        lines.iter().map(String::as_str),
-                        "aegoria-local",
-                    ));
+                    let events =
+                        engine::parse_lines(lines.iter().map(String::as_str), "aegoria-local");
+                    logs.push(Volume::of(path, lines.len(), &events));
+                    sources.push((path.into(), events));
                 }
-                Err(e) => warn!("scan: {e:#}, continuing without it"),
+                Err(e) => {
+                    warn!("scan: {e:#}, continuing without it");
+                    unreadable.push(path.display().to_string());
+                }
             }
         }
         if sources.is_empty() {
             return None;
         }
-        let mut events = engine::merge(sources);
-        Some((lines_collected, engine::analyze(&mut events, &intel, started)))
+        let mut events = engine::merge(sources, config.log_host.as_deref());
+        let mut report = engine::analyze(&mut events, &intel, started);
+        report.logs = busiest(logs);
+        Some((lines_collected, unreadable, report))
     })
     .await
     .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "scan failed"))?;
 
-    let Some((lines_collected, report)) = result else {
+    let Some((lines_collected, unreadable, report)) = result else {
         // an empty "all clear" report would hide that nothing was looked at
         return Err(failure(
             StatusCode::SERVICE_UNAVAILABLE,
-            "none of the configured log files could be read, check AEGORIA_SYSLOG_PATH and AEGORIA_AUTHLOG_PATH",
+            "none of the configured log files could be read, check AEGORIA_SYSLOG_PATH, AEGORIA_AUTHLOG_PATH and AEGORIA_EXTRA_LOGS",
         ));
     };
     info!("scan: {} events, risk {}", report.events_processed, report.risk_score);
     let response = json!({
         "status": "scan complete",
         "report_id": report.report_id,
+        // a missing log must not look like a quiet one
+        "unreadable": unreadable,
         "events_collected": lines_collected,
         "events_parsed": report.events_processed,
         "events_analyzed": report.events_processed,
@@ -152,11 +161,10 @@ pub async fn get_timeline(State(state): State<AppState>) -> Result<Response, Fai
 }
 
 pub async fn post_stream_start(State(state): State<AppState>) -> Json<Value> {
-    let paths = [Path::new(&state.config.syslog_path), Path::new(&state.config.authlog_path)];
-    let started =
-        state.stream.write().await.start(&paths, state.intel.clone(), state.reports.clone());
+    let mut stream = state.stream.write().await;
+    let started = stream.start(&state.config, state.intel.clone(), state.reports.clone());
     let status = if started { "streaming started" } else { "already streaming" };
-    Json(json!({ "status": status, "watching": paths }))
+    Json(json!({ "status": status, "watching": state.config.logs() }))
 }
 
 pub async fn post_stream_stop(State(state): State<AppState>) -> Json<Value> {

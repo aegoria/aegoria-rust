@@ -2,7 +2,8 @@ use crate::core::log_source::LogSource;
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 
 use super::Parser;
-use super::header::parse_header;
+use super::header::{Header, parse_header};
+use crate::utils::text::address;
 
 // generic syslog parser, the fallback for anything the auth parser does not recognize
 pub struct LogParser {
@@ -13,11 +14,8 @@ impl LogParser {
     pub fn new(device_id: String) -> Self {
         Self { device_id }
     }
-}
 
-impl Parser for LogParser {
-    fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
-        let header = parse_header(raw_line)?;
+    pub fn read(&self, header: &Header, raw_line: &str) -> TelemetryEvent {
         let firewall = parse_firewall(header.message);
         let event_type = match firewall {
             Some(_) => EventType::NetworkConnection,
@@ -51,7 +49,13 @@ impl Parser for LogParser {
             event.username = Some(user);
             event.command = Some(command);
         }
-        Ok(event)
+        event
+    }
+}
+
+impl Parser for LogParser {
+    fn parse(&self, raw_line: &str) -> anyhow::Result<TelemetryEvent> {
+        Ok(self.read(&parse_header(raw_line)?, raw_line))
     }
 }
 
@@ -72,11 +76,11 @@ fn parse_firewall(message: &str) -> Option<Packet> {
             .filter(|value| !value.is_empty())
             .map(String::from)
     };
-    let source = field("SRC=")?;
+    let source = address(&field("SRC=")?)?;
     let upper = message.to_ascii_uppercase();
     Some(Packet {
         source,
-        destination: field("DST="),
+        destination: field("DST=").and_then(|to| address(&to)),
         port: field("DPT=").and_then(|p| p.parse().ok()),
         protocol: field("PROTO=").map(|p| p.to_ascii_lowercase()),
         blocked: ["BLOCK", "DROP", "REJECT", "DENY"].iter().any(|w| upper.contains(w)),
@@ -86,7 +90,7 @@ fn parse_firewall(message: &str) -> Option<Packet> {
 // cron: "(root) CMD (command line)"
 fn parse_cron(message: &str) -> Option<(String, String)> {
     let (user, rest) = message.strip_prefix('(')?.split_once(") CMD (")?;
-    Some((user.to_string(), rest.trim_end_matches(')').trim().to_string()))
+    Some((user.to_string(), rest.strip_suffix(')').unwrap_or(rest).trim().to_string()))
 }
 
 fn words(text: &str) -> Vec<&str> {
@@ -102,7 +106,7 @@ fn classify_event(process: &str, message: &str) -> EventType {
     let is = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let starts = |list: &[&str]| words.iter().any(|w| list.iter().any(|p| w.starts_with(p)));
 
-    if process == "sshd" || process == "login" || starts(&["authenticat", "password"]) {
+    if process.starts_with("sshd") || process == "login" || starts(&["authenticat", "password"]) {
         EventType::Authentication
     } else if process == "sudo" || starts(&["privilege", "escalat"]) {
         EventType::PrivilegeEscalation

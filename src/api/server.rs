@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use axum::Router;
 use axum::routing::{get, post};
-use tokio::sync::{RwLock, watch};
+use axum::{Router, middleware};
+use tokio::sync::{Mutex, RwLock, watch};
 
-use super::routes;
+use super::{guard, routes};
 use crate::reports::report_builder::SecurityReport;
 use crate::streaming::stream_engine::StreamState;
 use crate::threat_intel::intel_engine::IntelEngine;
@@ -51,6 +51,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub intel: Arc<IntelEngine>,
     pub stream: Arc<RwLock<StreamState>>,
+    // held while a scan runs. two at once would only need twice the memory
+    pub scanning: Arc<Mutex<()>>,
 }
 
 impl AppState {
@@ -62,6 +64,7 @@ impl AppState {
             config: Arc::new(config),
             intel: Arc::new(intel),
             stream: Arc::new(RwLock::new(StreamState::new())),
+            scanning: Arc::default(),
         })
     }
 }
@@ -78,5 +81,6 @@ pub fn router(state: AppState) -> Router {
         .route("/stream/start", post(routes::post_stream_start))
         .route("/stream/stop", post(routes::post_stream_stop))
         .route("/stream/status", get(routes::get_stream_status))
+        .layer(middleware::from_fn_with_state(state.clone(), guard::check))
         .with_state(state)
 }

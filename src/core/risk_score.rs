@@ -65,6 +65,7 @@ mod tests {
 
     fn finding(rule: &str, severity: Severity) -> Finding {
         Finding {
+            subject: String::new(),
             id: String::new(),
             rule: rule.into(),
             title: String::new(),

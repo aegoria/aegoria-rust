@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::analyzer::AnalysisResult;
 use crate::analyzer::timeline::AttackTimeline;
+use crate::collector::volume::Volume;
 use crate::core::risk_score::{RiskLevel, RiskScore};
 use crate::core::telemetry_event::TelemetryEvent;
 use crate::detect::finding::Finding;
@@ -50,6 +51,9 @@ pub struct SecurityReport {
     pub risk_level: RiskLevel,
     pub pipeline_metrics: PipelineMetrics,
     pub event_distribution: HashMap<String, usize>,
+    // where the events are from, the busiest log first
+    #[serde(default)]
+    pub logs: Vec<Volume>,
     pub threat_tags_summary: Vec<String>,
     pub detected_threats: DetectedThreats,
     pub correlation_findings: Vec<String>,
@@ -58,6 +62,9 @@ pub struct SecurityReport {
     pub incidents: Vec<Incident>,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    // not zero when a log was flooded and only the most severe ones are listed
+    #[serde(default)]
+    pub findings_left_out: usize,
     pub attack_timeline: AttackTimeline,
 }
 
@@ -138,6 +145,7 @@ impl SecurityReport {
             risk_level: risk.level,
             pipeline_metrics: PipelineMetrics { events_per_second: eps, pipeline_latency_ms },
             event_distribution,
+            logs: Vec::new(),
             threat_tags_summary,
             detected_threats: DetectedThreats {
                 failed_login_bursts: analysis.failed_logins,
@@ -149,6 +157,7 @@ impl SecurityReport {
             recommendations,
             incidents: analysis.incidents.clone(),
             findings: analysis.findings.clone(),
+            findings_left_out: analysis.findings_left_out,
             attack_timeline,
         }
     }

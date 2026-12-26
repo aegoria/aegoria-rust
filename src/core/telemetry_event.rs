@@ -3,6 +3,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::log_source::LogSource;
+use crate::utils::text::{cut, printable};
+
+// longer names than any system allows. a forged line can carry a book instead
+const MAX_NAME: usize = 100;
+// enough of the original line to check an event by hand
+const MAX_RAW: usize = 1_000;
 
 // ordered from quiet to loud, so severities can be compared and maxed
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -29,6 +35,7 @@ pub enum EventType {
     Authentication,
     ProcessExecution,
     NetworkConnection,
+    WebRequest,
     FileAccess,
     PrivilegeEscalation,
     SystemEvent,
@@ -41,10 +48,44 @@ impl EventType {
             Self::Authentication => "authentication",
             Self::ProcessExecution => "processexecution",
             Self::NetworkConnection => "networkconnection",
+            Self::WebRequest => "webrequest",
             Self::FileAccess => "fileaccess",
             Self::PrivilegeEscalation => "privilegeescalation",
             Self::SystemEvent => "systemevent",
         }
+    }
+}
+
+// what a web server noted about one request
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Request {
+    pub method: String,
+    // path and query the way the server understands them, without percent signs and escapes
+    pub target: String,
+    // 0 when the server did not say
+    pub status: u16,
+    pub size: u64,
+    pub agent: String,
+}
+
+impl Request {
+    pub fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or_default()
+    }
+
+    // a redirect does not count: many servers send every plain http request to https that way
+    pub fn was_accepted(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    // some servers count the headers as well, so these two have a size without giving anything away
+    pub fn was_answered(&self) -> bool {
+        self.was_accepted() && self.size > 0 && !["HEAD", "OPTIONS"].contains(&self.method.as_str())
+    }
+
+    // there is no such page, or it is not for them
+    pub fn was_denied(&self) -> bool {
+        [403, 404, 410].contains(&self.status)
     }
 }
 
@@ -74,12 +115,17 @@ pub struct TelemetryEvent {
 
     #[serde(default)]
     pub outcome: Option<Outcome>,
-    // the command line, when the log line carries one (sudo, cron)
+    // the command line, when the log line carries one (sudo, cron, auditd)
     #[serde(default)]
     pub command: Option<String>,
+    #[serde(default)]
+    pub request: Option<Request>,
     // syslog collapses duplicates into "message repeated n times", this keeps the real count
     #[serde(default = "one")]
     pub repeat_count: u32,
+    // journald says that it was not written by the program whose name is on it
+    #[serde(skip)]
+    pub is_forged: bool,
 
     // everything after the process tag
     #[serde(default)]
@@ -122,10 +168,35 @@ impl TelemetryEvent {
             threat_tags: Vec::new(),
             outcome: None,
             command: None,
+            request: None,
             repeat_count: 1,
+            is_forged: false,
             message: String::new(),
             raw_log,
         }
+    }
+
+    // whoever writes to a log chooses what is in it. every parser's result goes through here, so no
+    // field can act on a terminal, a page or a file later on
+    pub fn make_safe(&mut self) {
+        let names = [
+            &mut self.process_name,
+            &mut self.username,
+            &mut self.source_ip,
+            &mut self.destination_ip,
+            &mut self.privilege_level,
+            &mut self.protocol,
+        ];
+        for name in names.into_iter().flatten().chain([&mut self.hostname]) {
+            *name = cut(&printable(name), MAX_NAME).to_string();
+        }
+        let request =
+            self.request.iter_mut().flat_map(|r| [&mut r.method, &mut r.target, &mut r.agent]);
+        for text in [&mut self.file_path, &mut self.command].into_iter().flatten().chain(request) {
+            *text = printable(text).into_owned();
+        }
+        self.message = printable(&self.message).into_owned();
+        self.raw_log = cut(&printable(&self.raw_log), MAX_RAW).to_string();
     }
 
     // events built without an outcome fall back to severity, which is how failures used to be marked
@@ -143,19 +214,6 @@ impl TelemetryEvent {
                 Some(outcome) => outcome == Outcome::Success,
                 None => self.severity == Severity::Low,
             }
-    }
-
-    // lightweight json for ml model ingestion
-    pub fn to_ai_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "timestamp": self.timestamp.to_rfc3339(),
-            "event_type": self.event_type,
-            "source_ip": self.source_ip,
-            "process_name": self.process_name,
-            "username": self.username,
-            "severity": self.severity,
-            "mitre_technique": self.mitre_technique,
-        })
     }
 }
 
@@ -196,27 +254,5 @@ mod tests {
         let deserialized: TelemetryEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(deserialized.device_id, "device-002");
         assert_eq!(deserialized.event_type, EventType::ProcessExecution);
-    }
-
-    #[test]
-    fn ai_json_contains_key_fields() {
-        let mut event = TelemetryEvent::new(
-            "d".into(),
-            "h".into(),
-            Utc::now(),
-            EventType::Authentication,
-            LogSource::AuthLog,
-            Severity::High,
-            "raw".into(),
-        );
-        event.source_ip = Some("10.0.0.1".into());
-        event.username = Some("root".into());
-        event.mitre_technique = Some("T1110".into());
-
-        let ai = event.to_ai_json();
-        assert_eq!(ai["source_ip"], "10.0.0.1");
-        assert_eq!(ai["username"], "root");
-        assert_eq!(ai["mitre_technique"], "T1110");
-        assert!(ai["timestamp"].is_string());
     }
 }

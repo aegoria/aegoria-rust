@@ -52,7 +52,7 @@ pub fn parse_header(line: &str) -> anyhow::Result<Header<'_>> {
     Ok(Header { timestamp, hostname, process, pid, message, repeat_count })
 }
 
-fn strip_priority(line: &str) -> &str {
+pub fn strip_priority(line: &str) -> &str {
     line.strip_prefix('<')
         .and_then(|rest| rest.split_once('>'))
         .filter(|(pri, _)| {
@@ -97,7 +97,10 @@ fn split_tag(tag: &str) -> (&str, Option<u32>) {
 fn unfold_repeats(message: &str) -> (&str, u32) {
     let unfold = || {
         let (count, rest) = message.strip_prefix("message repeated ")?.split_once(" times: [")?;
-        Some((rest.trim().trim_end_matches(']').trim_end(), count.parse().ok()?))
+        let digits = !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit());
+        // a number too long to read still means a lot
+        let count = digits.then(|| count.parse().unwrap_or(u32::MAX))?;
+        Some((rest.trim().trim_end_matches(']').trim_end(), count.max(1)))
     };
     unfold().unwrap_or((message, 1))
 }

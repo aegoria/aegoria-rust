@@ -1,14 +1,17 @@
 // login and privilege rules. the order of events matters in all of them
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 
-use super::finding::{Finding, Rule, list, unique};
+use super::command_line::{SHELLS, file_name};
+use super::finding::{Finding, Rule, capped, list, unique};
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
+use crate::engine::FORGED;
 use crate::threat_intel::ip_reputation::LISTED_TAG;
+use crate::utils::text::cut;
 
-const BURST_ATTEMPTS: u32 = 5;
+const BURST_ATTEMPTS: u64 = 5;
 const SLOW_ATTEMPTS: u32 = 15;
 const SPRAY_USERS: usize = 4;
 const UNKNOWN_USERS: usize = 3;
@@ -81,8 +84,18 @@ const SERVICE_SWITCH: Rule = Rule {
     technique: "T1078.003",
     recommendation: "look for a web shell: a web server has no reason to become another user",
 };
+const FORGED_ENTRY: Rule = Rule {
+    name: "forged_log_entry",
+    severity: Severity::High,
+    tactic: "stealth",
+    technique: "T1036",
+    recommendation: "somebody on this machine makes up log entries: trust only the journal, and find out which account it was",
+};
 // accounts web servers run as. nobody logs in with them
-const WEB_ACCOUNTS: &[&str] = &["www-data", "apache", "nginx", "httpd", "tomcat", "nobody"];
+pub(super) const WEB_ACCOUNTS: &[&str] = &[
+    "www-data", "apache", "nginx", "httpd", "http", "www", "wwwrun", "caddy", "lighttpd", "tomcat",
+    "nobody",
+];
 
 pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
     let attacks = find_attacks(events);
@@ -94,6 +107,7 @@ pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
     findings.extend(escalations(events, &attacks, &suspicious));
     findings.extend(denied_sudo(events));
     findings.extend(service_switches(events));
+    findings.extend(forged_entries(events));
     findings
 }
 
@@ -142,7 +156,7 @@ fn find_attacks<'a>(events: &[&'a TelemetryEvent]) -> Vec<Attack<'a>> {
             }
         }
         // spaced out to stay under the burst threshold, but still adding up
-        if quiet.iter().map(|e| e.repeat_count).sum::<u32>() >= SLOW_ATTEMPTS {
+        if capped(quiet.iter().map(|e| e.repeat_count)) >= SLOW_ATTEMPTS {
             let end = quiet[quiet.len() - 1].timestamp;
             attacks.push(attack(ip, &quiet, end, true));
         }
@@ -162,9 +176,9 @@ fn burst_start(session: &[&TelemetryEvent]) -> Option<DateTime<Utc>> {
     let mut start = 0;
     let mut attempts = 0;
     for event in session {
-        attempts += event.repeat_count;
+        attempts += u64::from(event.repeat_count);
         while event.timestamp - session[start].timestamp > burst_window() {
-            attempts -= session[start].repeat_count;
+            attempts -= u64::from(session[start].repeat_count);
             start += 1;
         }
         if attempts >= BURST_ATTEMPTS {
@@ -182,7 +196,7 @@ fn attack<'a>(
 ) -> Attack<'a> {
     let users: BTreeSet<&str> = failures.iter().filter_map(|e| e.username.as_deref()).collect();
     let hosts: BTreeSet<&str> = failures.iter().map(|e| e.hostname.as_str()).collect();
-    let attempts: u32 = failures.iter().map(|e| e.repeat_count).sum();
+    let attempts = capped(failures.iter().map(|e| e.repeat_count));
     let (rule, verb) = match (slow, users.len() >= SPRAY_USERS) {
         (true, _) => (&SLOW_BRUTE_FORCE, "slow brute force"),
         (false, true) => (&SPRAYING, "password spraying"),
@@ -228,39 +242,36 @@ fn enumeration(events: &[&TelemetryEvent]) -> Vec<Finding> {
     findings
 }
 
-// a session that should not be trusted
-struct Session<'a> {
-    host: &'a str,
-    user: &'a str,
-    ip: &'a str,
-    at: DateTime<Utc>,
-}
+// sessions that should not be trusted: host and account, then when and from where, in time order
+type Sessions<'a> = HashMap<(&'a str, &'a str), Vec<(DateTime<Utc>, &'a str)>>;
 
 fn suspicious_logins<'a>(
     events: &[&'a TelemetryEvent],
     attacks: &[Attack<'a>],
-) -> (Vec<Finding>, Vec<Session<'a>>) {
+) -> (Vec<Finding>, Sessions<'a>) {
+    let mut by_ip: HashMap<&str, Vec<&Attack>> = HashMap::new();
+    for attack in attacks {
+        by_ip.entry(attack.ip).or_default().push(attack);
+    }
     let mut findings = Vec::new();
-    let mut sessions: Vec<Session> = Vec::new();
+    let mut sessions = Sessions::new();
+    let mut known = HashSet::new();
 
     for &event in events.iter().filter(|e| e.is_successful_login()) {
         let (Some(ip), Some(user)) = (event.source_ip.as_deref(), event.username.as_deref()) else {
             continue;
         };
         // the attack has to come first. a user who mistypes a password later is not an intruder
-        let attack = attacks.iter().find(|a| {
-            a.ip == ip
-                && event.timestamp >= a.established
-                && event.timestamp - a.end <= follow_up_window()
+        let attack = by_ip.get(ip).into_iter().flatten().find(|a| {
+            event.timestamp >= a.established && event.timestamp - a.end <= follow_up_window()
         });
         let listed = event.threat_tags.iter().any(|t| t.starts_with(LISTED_TAG));
         if attack.is_none() && !listed {
             continue;
         }
-        let known =
-            sessions.iter().any(|s| s.host == event.hostname && s.user == user && s.ip == ip);
-        sessions.push(Session { host: &event.hostname, user, ip, at: event.timestamp });
-        if known {
+        let account = (event.hostname.as_str(), user);
+        sessions.entry(account).or_default().push((event.timestamp, ip));
+        if !known.insert((account, ip)) {
             continue;
         }
         findings.push(match attack {
@@ -286,29 +297,35 @@ fn suspicious_logins<'a>(
 fn escalations(
     events: &[&TelemetryEvent],
     attacks: &[Attack],
-    sessions: &[Session],
+    sessions: &Sessions,
 ) -> Vec<Finding> {
+    let mut by_user: HashMap<&str, Vec<&Attack>> = HashMap::new();
+    for attack in attacks {
+        for user in &attack.users {
+            by_user.entry(user).or_default().push(attack);
+        }
+    }
     // one finding per account and cause, with every command as evidence
     let mut grouped: BTreeMap<(bool, &str, &str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
     for &event in events.iter().filter(|e| {
         e.event_type == EventType::PrivilegeEscalation && e.outcome != Some(Outcome::Failure)
     }) {
-        let Some(user) = event.username.as_deref() else { continue };
-        let within = |since: DateTime<Utc>| {
-            let gap = event.timestamp - since;
-            gap >= Duration::zero() && gap <= follow_up_window()
+        let (Some(user), host) = (event.username.as_deref(), event.hostname.as_str()) else {
+            continue;
         };
-        if let Some(s) =
-            sessions.iter().find(|s| s.host == event.hostname && s.user == user && within(s.at))
-        {
-            grouped.entry((true, s.host, s.user, s.ip)).or_default().push(event);
-        } else if let Some(a) = attacks.iter().find(|a| {
-            a.users.contains(user)
-                && a.hosts.contains(event.hostname.as_str())
-                && event.timestamp >= a.established
+        let earliest = event.timestamp - follow_up_window();
+        let session = sessions.get(&(host, user)).and_then(|opened| {
+            let recent = opened.partition_point(|(at, _)| *at < earliest);
+            opened.get(recent).filter(|(at, _)| *at <= event.timestamp)
+        });
+        if let Some((_, ip)) = session {
+            grouped.entry((true, host, user, ip)).or_default().push(event);
+        } else if let Some(a) = by_user.get(user).into_iter().flatten().find(|a| {
+            event.timestamp >= a.established
                 && event.timestamp - a.end <= follow_up_window()
+                && a.hosts.contains(host)
         }) {
-            grouped.entry((false, &event.hostname, user, a.ip)).or_default().push(event);
+            grouped.entry((false, host, user, a.ip)).or_default().push(event);
         }
     }
 
@@ -342,12 +359,23 @@ fn escalations(
         .collect()
 }
 
+// "su - root", "bash -p", or a program that is told to start a shell, such as "tar --x=exec=/bin/sh".
+// a shell with a script is something the site was set up to do
+fn opens_a_shell(command: &str) -> bool {
+    let words: Vec<&str> = command.split([' ', '=']).map(file_name).collect();
+    words.iter().enumerate().any(|(at, word)| {
+        let is_bare = words[at + 1..].iter().all(|word| word.starts_with('-'));
+        *word == "su" || SHELLS.contains(word) && is_bare
+    })
+}
+
 fn service_switches(events: &[&TelemetryEvent]) -> Vec<Finding> {
     let mut by_account: BTreeMap<(&str, &str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
     for &event in events.iter().filter(|e| {
         e.event_type == EventType::PrivilegeEscalation
             && e.outcome == Some(Outcome::Success)
-            && e.process_name.as_deref() == Some("su")
+            && (e.process_name.as_deref() == Some("su")
+                || e.command.as_deref().is_some_and(opens_a_shell))
     }) {
         let (Some(user), Some(target)) =
             (event.username.as_deref(), event.privilege_level.as_deref())
@@ -361,10 +389,37 @@ fn service_switches(events: &[&TelemetryEvent]) -> Vec<Finding> {
     by_account
         .into_iter()
         .map(|((host, user, target), evidence)| {
+            let how = evidence[0].process_name.as_deref().unwrap_or("su");
             SERVICE_SWITCH.finding(
                 &[host, user, target],
                 format!("{user} became {target} on {host}"),
-                format!("the web server account {user} switched to {target} with su"),
+                format!("the web server account {user} switched to {target} with {how}"),
+                None,
+                &evidence,
+            )
+        })
+        .collect()
+}
+
+// only journald can tell
+fn forged_entries(events: &[&TelemetryEvent]) -> Vec<Finding> {
+    let mut by_name: BTreeMap<(&str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
+    for &event in events.iter().filter(|e| e.is_forged) {
+        let claim = event.message.strip_prefix(FORGED).unwrap_or(&event.message);
+        let name = claim.split(": ").next().unwrap_or_default();
+        by_name.entry((&event.hostname, name)).or_default().push(event);
+    }
+    by_name
+        .into_iter()
+        .map(|((host, name), evidence)| {
+            let program = evidence[0].process_name.as_deref().unwrap_or("another program");
+            FORGED_ENTRY.finding(
+                &[host, name],
+                format!("log entries in the name of {name} on {host}"),
+                format!(
+                    "{program} wrote them, not {name}. the first {}",
+                    cut(&evidence[0].message, 200)
+                ),
                 None,
                 &evidence,
             )
@@ -507,6 +562,45 @@ mod tests {
             rules(&["Mar 10 10:00:00 web su[7]: Successful su for root by alice".into()])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_web_server_that_gets_a_shell_through_sudo_is_suspicious() {
+        let sudo = |user: &str, command: &str| {
+            rules(&[format!(
+                "Mar 10 10:00:00 web sudo: {user} : PWD=/ ; USER=root ; COMMAND={command}"
+            )])
+        };
+        for command in [
+            "/bin/bash",
+            "/usr/bin/bash -p",
+            "/usr/bin/su -",
+            "/bin/sh -c /bin/sh",
+            "/usr/bin/tar -cf /dev/null x --checkpoint=1 --checkpoint-action=exec=/bin/sh",
+        ] {
+            assert_eq!(sudo("www-data", command), ["service_account_switch"], "{command}");
+            assert!(sudo("alice", command).is_empty(), "{command}");
+        }
+        // what a site may have been set up to do
+        for command in [
+            "/usr/bin/systemctl reload php8.2-fpm",
+            "/bin/bash /srv/deploy.sh",
+            "/bin/sh -c /srv/deploy.sh",
+            "/usr/bin/tar -czf /srv/backup.tgz /srv/shop",
+        ] {
+            assert!(sudo("www-data", command).is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn made_up_log_entries_are_shown_once_per_name() {
+        let entry = |second: u32, user: u32| {
+            format!(
+                r#"{{"__REALTIME_TIMESTAMP":"17731368{second:02}000000","_HOSTNAME":"web","SYSLOG_IDENTIFIER":"sshd","_UID":"{user}","MESSAGE":"Accepted password for alice from 9.9.9.9 port 1 ssh2"}}"#
+            )
+        };
+        assert_eq!(rules(&[entry(1, 33), entry(5, 33)]), ["forged_log_entry"]);
+        assert!(rules(&[entry(1, 0), entry(5, 0)]).is_empty());
     }
 
     #[test]
