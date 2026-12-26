@@ -138,12 +138,17 @@ fn classify(process: &str, message: &str) -> Option<AuthInfo> {
     }
 
     // pam failures from anything but sshd, which logs its own line for the same attempt. since openssh 9.8 the
-    // name is sshd-session
-    if lower.contains("authentication failure") && !process.starts_with("sshd") {
+    // name is sshd-session. further on in a message, the words can be what a stranger typed
+    let is_pam = ["pam_", "(pam_", "authentication failure"].iter().any(|s| lower.starts_with(s));
+    if is_pam && lower.contains("authentication failure") && !process.starts_with("sshd") {
+        // a typed name can also hold a second address, and then nobody knows which is real
+        let address_is_clear = message.matches("rhost=").count() == 1;
         return Some(AuthInfo {
             outcome: Some(Outcome::Failure),
             username: field(message, " user="),
-            source_ip: field(message, "rhost=").and_then(|host| address(&host)),
+            source_ip: field(message, "rhost=")
+                .filter(|_| address_is_clear)
+                .and_then(|host| address(&host)),
             technique: Some("T1110"),
             ..AuthInfo::new(EventType::Authentication, Severity::High)
         });
@@ -318,6 +323,25 @@ mod tests {
     fn service_failures_are_not_logins() {
         let line = "Mar 10 10:00:00 host systemd[1]: Failed to start backup for user deploy";
         assert!(parser().parse(line).is_err());
+    }
+
+    #[test]
+    fn typed_text_cannot_blame_an_address() {
+        let source = |message: &str| {
+            let line = format!("Mar 10 10:00:00 host vsftpd[5]: {message}");
+            parser().parse(&line).ok()?.source_ip
+        };
+        let pam = "pam_unix(vsftpd:auth): authentication failure; logname= uid=0 euid=0 tty=ftp";
+        let line = format!("{pam} ruser=bob rhost=1.2.3.4 user=bob");
+        assert_eq!(source(&line).as_deref(), Some("1.2.3.4"));
+        for line in [
+            // somebody typed "x rhost=9.9.9.9" as a name
+            format!("{pam} ruser=x rhost=9.9.9.9 rhost=1.2.3.4"),
+            format!("{pam} ruser= rhost=1.2.3.4 user=x rhost=9.9.9.9"),
+            "no page authentication failure; rhost=9.9.9.9".into(),
+        ] {
+            assert_eq!(source(&line), None, "{line}");
+        }
     }
 
     #[test]
