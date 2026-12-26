@@ -45,10 +45,20 @@ const BACKGROUND_FROM: usize = 3;
 const BACKGROUND_SCORE: u32 = 30;
 const BACKGROUND_ADVICE: &str = "nothing shows that anyone got in. allowing only keys for ssh, and a rate limit such as fail2ban, keeps this noise away";
 
-// guessing from outside, with nothing that shows it worked
+const WEB_ADVICE: &str =
+    "every public website is asked for such things all day. nothing shows that any of it worked";
+// a stranger who sends a website fewer strange requests than this is background, also when nobody else does
+const FEW_REQUESTS: u32 = 5;
+
+// from outside, with nothing that shows it worked
 fn is_attempt(f: &Finding) -> bool {
     ["brute_force", "password_spraying", "slow_brute_force", "account_enumeration"]
         .contains(&f.rule.as_str())
+        || is_web_attempt(f)
+}
+
+fn is_web_attempt(f: &Finding) -> bool {
+    ["web_scan", "web_attack_refused"].contains(&f.rule.as_str())
 }
 
 // findings that belong together have the same number. two are related when they overlap in time and
@@ -96,31 +106,42 @@ pub fn group(findings: &[Finding]) -> Vec<Incident> {
     }
     // an internet facing host is guessed at all day long. one incident per stranger would bury the
     // attacks that matter, so strangers who never got anywhere are put together per host and day
-    let mut crowds: BTreeMap<(&str, String), Vec<&Vec<&Finding>>> = BTreeMap::new();
+    let mut crowds: BTreeMap<(&str, String, bool), Vec<&Vec<&Finding>>> = BTreeMap::new();
     let mut incidents: Vec<Incident> = Vec::new();
     for group in groups.iter().filter(|g| !g.is_empty()) {
         if group.iter().all(|f| is_attempt(f)) && group[0].source_ip.is_some() {
             let host = group[0].hosts.first().map_or("", String::as_str);
             let day = group.iter().map(|f| f.first_seen).min().unwrap_or_default();
-            crowds.entry((host, day.format("%Y-%m-%d").to_string())).or_default().push(group);
+            let day = day.format("%Y-%m-%d").to_string();
+            let only_web = group.iter().all(|f| is_web_attempt(f));
+            crowds.entry((host, day, only_web)).or_default().push(group);
         } else {
             incidents.push(build(group));
         }
     }
-    for ((host, day), crowd) in crowds {
+    for ((host, day, only_web), mut crowd) in crowds {
         if crowd.len() < BACKGROUND_FROM {
+            let is_little = |g: &&Vec<&Finding>| only_web && total(g) < FEW_REQUESTS;
+            let (little, rest) = crowd.into_iter().partition(is_little);
+            crowd = little;
             // too few to be background, but still nobody got in: never more than medium
-            incidents.extend(crowd.into_iter().map(|g| {
+            incidents.extend(rest.into_iter().map(|g: &Vec<&Finding>| {
                 let mut incident = build(g);
                 incident.severity = incident.severity.min(Severity::Medium);
                 incident
             }));
-        } else {
-            incidents.push(background(host, &day, &crowd));
+        }
+        if !crowd.is_empty() {
+            incidents.push(background(host, &day, only_web, &crowd));
         }
     }
     incidents.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.first_seen.cmp(&b.first_seen)));
     incidents
+}
+
+// how many log entries are behind them
+fn total(findings: &[&Finding]) -> u32 {
+    capped(findings.iter().map(|f| f.count))
 }
 
 fn build(findings: &[&Finding]) -> Incident {
@@ -155,7 +176,7 @@ fn build(findings: &[&Finding]) -> Incident {
         techniques: unique(ordered.iter().map(|f| f.technique.as_str())),
         first_seen: first.first_seen,
         last_seen: ordered.iter().map(|f| f.last_seen).max().unwrap_or(first.last_seen),
-        event_count: capped(ordered.iter().map(|f| f.count)),
+        event_count: total(&ordered),
         finding_ids: ordered.iter().map(|f| f.id.clone()).collect(),
         hosts,
         source_ips,
@@ -165,26 +186,42 @@ fn build(findings: &[&Finding]) -> Incident {
     }
 }
 
-fn background(host: &str, day: &str, crowd: &[&Vec<&Finding>]) -> Incident {
+fn background(host: &str, day: &str, only_web: bool, crowd: &[&Vec<&Finding>]) -> Incident {
     let findings: Vec<&Finding> = crowd.iter().flat_map(|g| g.iter().copied()).collect();
     let mut incident = build(&findings);
-    let attempts = capped(findings.iter().map(|f| f.count));
-    incident.id = stable_id(&["background", host, day]);
-    incident.title = format!(
-        "background guessing on {host}: {} addresses, nobody got in",
-        incident.source_ips.len()
-    );
-    incident.summary = format!(
-        "{} addresses tried to log in {attempts} times between {} and {} utc, with {} account names. \
-         none of them got in.",
-        incident.source_ips.len(),
+    let addresses = match incident.source_ips.len() {
+        1 => "1 address".into(),
+        n => format!("{n} addresses"),
+    };
+    let time = format!(
+        "between {} and {} utc",
         incident.first_seen.format("%H:%M"),
-        incident.last_seen.format("%H:%M"),
-        incident.users.len()
+        incident.last_seen.format("%H:%M")
     );
+    if only_web {
+        incident.id = stable_id(&["background web", host, day]);
+        incident.title =
+            format!("background scans of the website on {host}: {addresses}, nothing found");
+        incident.summary = format!(
+            "{addresses} asked {} times {time} for pages that do not exist, or tried known holes. \
+             nothing was given away.",
+            incident.event_count
+        );
+        incident.recommendations.insert(0, WEB_ADVICE.into());
+    } else {
+        let guesses: Vec<&Finding> = findings.into_iter().filter(|f| !is_web_attempt(f)).collect();
+        incident.id = stable_id(&["background", host, day]);
+        incident.title = format!("background guessing on {host}: {addresses}, nobody got in");
+        incident.summary = format!(
+            "{addresses} tried to log in {} times {time}, with {} account names. \
+             none of them got in.",
+            total(&guesses),
+            incident.users.len()
+        );
+        incident.recommendations.insert(0, BACKGROUND_ADVICE.into());
+    }
     incident.severity = incident.severity.min(Severity::Medium);
     incident.score = incident.score.min(BACKGROUND_SCORE);
-    incident.recommendations.insert(0, BACKGROUND_ADVICE.into());
     incident.background = true;
     incident
 }
@@ -194,12 +231,19 @@ fn title(findings: &[&Finding], hosts: &[String], ips: &[String]) -> String {
         return findings[0].title.clone();
     }
     let has = |rule: &str| findings.iter().any(|f| f.rule == rule);
-    let kind = if has("escalation_after_suspicious_login") {
+    let through_web = has("web_shell") || has("web_account_commands");
+    let kind = if has("escalation_after_suspicious_login")
+        || through_web && has("service_account_switch")
+    {
         "host takeover"
+    } else if through_web {
+        "web server compromise"
     } else if has("login_after_brute_force") || has("login_from_listed_address") {
         "account compromise"
     } else if has("escalation_by_targeted_account") {
         "possible account compromise"
+    } else if has("web_attack_answered") {
+        "possible web server compromise"
     } else if findings
         .iter()
         .all(|f| ["reconnaissance", "credential access"].contains(&f.tactic.as_str()))
@@ -232,7 +276,18 @@ mod tests {
     use crate::engine::parse_lines;
 
     fn incidents(lines: &[String]) -> Vec<Incident> {
-        group(&super::super::detect(&parse_lines(lines.iter().map(String::as_str), "t")))
+        let mut events = parse_lines(lines.iter().map(String::as_str), "t");
+        // access logs do not say which machine wrote them
+        for event in events.iter_mut().filter(|e| e.hostname.is_empty()) {
+            event.hostname = "web".into();
+        }
+        group(&super::super::detect(&events))
+    }
+
+    fn get(minute: u32, ip: &str, target: &str, status: u16) -> String {
+        format!(
+            r#"{ip} - - [10/Mar/2026:10:{minute:02}:00 +0000] "GET {target} HTTP/1.1" {status} 54 "-" "Mozilla/5.0""#
+        )
     }
 
     fn burst(host: &str, hour: u32, ip: &str) -> Vec<String> {
@@ -310,6 +365,58 @@ mod tests {
         assert_eq!(found[1].source_ips.len(), 3);
         assert!(found[1].score <= BACKGROUND_SCORE);
         assert_eq!(found[1].severity, Severity::Medium);
+    }
+
+    #[test]
+    fn a_crowd_at_the_website_is_background_of_its_own() {
+        let strangers = ["1.1.1.1", "2.2.2.2", "3.3.3.3"];
+        let mut lines: Vec<String> =
+            strangers.iter().map(|ip| get(1, ip, "/.git/config", 404)).collect();
+        for ip in ["4.4.4.4", "5.5.5.5", "6.6.6.6", "7.7.7.7"] {
+            lines.extend(burst("web", 10, ip));
+        }
+        let found = incidents(&lines);
+        let titles: Vec<&str> = found.iter().map(|i| i.title.as_str()).collect();
+        assert!(titles.contains(&"background guessing on web: 4 addresses, nobody got in"));
+        assert!(
+            titles.contains(&"background scans of the website on web: 3 addresses, nothing found")
+        );
+        assert!(found.len() == 2 && found[0].id != found[1].id);
+        assert!(found.iter().all(|i| i.background && i.severity == Severity::Medium));
+    }
+
+    #[test]
+    fn a_single_stranger_at_the_website_counts_when_there_is_more_than_a_try() {
+        let tries = |n: u32, status| -> Vec<Incident> {
+            incidents(
+                &(0..n).map(|i| get(i, "1.1.1.1", "/.git/config", status)).collect::<Vec<_>>(),
+            )
+        };
+        let little = tries(FEW_REQUESTS - 1, 404);
+        assert_eq!(
+            little[0].title,
+            "background scans of the website on web: 1 address, nothing found"
+        );
+        let more = tries(FEW_REQUESTS, 404);
+        assert!(!more[0].background && more[0].severity == Severity::Medium);
+        let answered = tries(1, 200);
+        assert!(!answered[0].background && answered[0].severity == Severity::High);
+    }
+
+    #[test]
+    fn a_web_attack_is_named_after_how_far_it_got() {
+        let title = |lines: &[String]| {
+            let found = incidents(lines);
+            assert_eq!(found.len(), 1);
+            found[0].title.clone()
+        };
+        let mut lines =
+            vec![get(1, "9.9.9.9", "/.git/config", 404), get(2, "9.9.9.9", "/.env", 200)];
+        assert_eq!(title(&lines), "possible web server compromise on web from 9.9.9.9");
+        lines.push(get(5, "9.9.9.9", "/a.php?cmd=id", 200));
+        assert_eq!(title(&lines), "web server compromise on web from 9.9.9.9");
+        lines.push("Mar 10 10:09:00 web su[7]: (to alice) www-data on pts/1".into());
+        assert_eq!(title(&lines), "host takeover on web from 9.9.9.9");
     }
 
     #[test]

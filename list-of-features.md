@@ -18,7 +18,7 @@ everything the detection engine does, grouped by topic. for how it works step by
 - when a report has to be cut short, successful logins are always kept, because they are the lines an investigation needs most
 - about a quarter of a second for 100,000 lines on a recent laptop
 
-## the 24 rules
+## the 30 rules
 
 ### logins
 
@@ -28,7 +28,15 @@ everything the detection engine does, grouped by topic. for how it works step by
 - account enumeration: probing which account names exist
 - a login that worked right after a brute force
 - a login from an address on your blocklist
-- a web server account turning into another user, which usually means a web shell
+- a web server account turning into another user or getting a shell through sudo, which usually means a web shell
+
+### websites
+
+- scans: an address that asks for twenty pages it cannot have, or a tool that says its name
+- attacks on known holes, such as path traversal, sql and command injection, and the search for secrets
+- the same when the server gave something away, which is compared with what the page always answers
+- web shells: a script among the uploads or a page that takes commands, used by one address only
+- commands and shells of the web server's account, from auditd, with the address that asked for them
 
 ### privileges
 
@@ -59,6 +67,10 @@ everything the detection engine does, grouped by topic. for how it works step by
 
 - port scans, from firewall log lines
 - traffic on ports that shells often use
+
+### logs
+
+- entries that somebody made up in the name of sshd, sudo or the kernel, from journald
 
 order matters in every rule. someone who logs in and then mistypes a password is not an intruder, and ordinary sudo use is not a finding.
 

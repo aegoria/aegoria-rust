@@ -65,7 +65,8 @@ all rules live in `src/detect/`. each one has a name, a severity, an att&ck stag
 
 | file | finds |
 | :-- | :-- |
-| `auth.rs` | brute force, password spraying, slow guessing, probing for account names, a login that works after an attack, a login from a listed address, risky sudo, a web server becoming another user |
+| `auth.rs` | brute force, password spraying, slow guessing, probing for account names, a login that works after an attack, a login from a listed address, risky sudo, a web server becoming another user, log entries in a false name |
+| `web.rs` | scans of a website, attacks on known holes and whether the server answered, web shells, what the account of the web server runs |
 | `commands.rs` | reverse shells, downloads run straight away, deleted logs and history, reading password hashes, new accounts, admin group changes, ssh keys, cron changes, a firewall turned off |
 | `tools.rs` | scanners, password crackers, exploit kits, raw network pipes |
 | `network.rs` | port scans and traffic on ports that shells like to use, from firewall lines |
@@ -77,7 +78,7 @@ all rules live in `src/detect/`. each one has a name, a severity, an att&ck stag
 
 two findings belong to the same incident when they happen close together and share a host, or a source address.
 
-one exception, learned from real logs: a server on the internet is guessed at by hundreds of strangers a day. when three or more strangers **only guessed** on the same host and day, they become one **background** incident instead of hundreds of attacks. it is at most medium and never scores above 30. one or two strangers stay incidents of their own, but they are at most medium too, since nobody got in. if one of them gets in, that becomes a real incident.
+one exception, learned from real logs: a server on the internet is guessed at by hundreds of strangers a day. when three or more strangers **only guessed** on the same host and day, they become one **background** incident instead of hundreds of attacks. it is at most medium and never scores above 30. one or two strangers stay incidents of their own, but they are at most medium too, since nobody got in. if one of them gets in, that becomes a real incident. strangers who only tried things on a website are treated the same way, and there a single one with fewer than five strange requests is background too.
 
 | without this | with this |
 | :-- | :-- |

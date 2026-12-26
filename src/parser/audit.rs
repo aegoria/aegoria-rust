@@ -278,9 +278,10 @@ mod tests {
     #[test]
     fn programs_a_rule_is_about_stand_out() {
         let severity = |arguments: &str| parse(&records(9, WEB, arguments))[0].severity;
-        assert_eq!(severity("argc=2 a0=\"cat\" a1=\"/etc/hosts\""), Severity::Info);
+        assert_eq!(severity("argc=2 a0=\"cat\" a1=\"/srv/list\""), Severity::Info);
         assert_eq!(severity("argc=2 a0=\"cat\" a1=\"/etc/shadow\""), Severity::Medium);
         assert_eq!(severity("argc=1 a0=\"/usr/bin/nmap\""), Severity::Medium);
+        assert_eq!(severity("argc=1 a0=\"whoami\""), Severity::Medium);
     }
 
     #[test]

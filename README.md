@@ -10,15 +10,21 @@ it runs as a small http api, follows logs live, or works as a one off command li
 $ aegoria-rust demo --summary
 risk 100/100 (critical), 1290 events
 
-[critical] host takeover on web-prod-01 from 203.0.113.66 (score 92)
-  Nov 28 06:56 to 07:02 utc
-  stages: initial access > privilege escalation > credential access > discovery
-  - 06:56:55 password spraying from 203.0.113.66 (T1110.003)
-  - 07:00:03 backup logged in on web-prod-01 after a brute force (T1078)
-  - 07:00:49 backup gained elevated privileges on web-prod-01 (T1548.003)
-  - 07:01:50 nmap ran on web-prod-01 (T1046)
-  - 07:02:41 hydra ran on web-prod-01 (T1110.001)
-  next: treat the account as compromised: end its sessions, reset its credentials, review what it did
+[critical] host takeover on shop-01 from 203.0.113.50 (score 99)
+  Dec 01 10:02 to 10:41 utc
+  stages: reconnaissance > initial access > execution > persistence > privilege escalation > stealth > credential access
+  - 10:02:01 web scan from 203.0.113.50 (T1595.003)
+  - 10:02:25 web attacks from 203.0.113.50 were refused (T1595.002)
+  - 10:16:44 web shell at /uploads/avatars/me.php on shop-01 (T1505.003)
+  - 10:17:12 www-data ran commands on shop-01 (T1059.004)
+  - 10:24:12 reverse shell on shop-01 by www-data (T1059.004)
+  - 10:31:30 www-data became root on shop-01 (T1078.003)
+  - 10:33:31 password hash access on shop-01 by root (T1003.008)
+  - 10:35:30 new local account on shop-01 (T1136.001)
+  - 10:35:31 new local account on shop-01 by root (T1136.001)
+  - 10:38:10 support logged in on shop-01 from a listed address (T1078)
+  - 10:41:52 log entries in the name of sshd on shop-01 (T1036)
+  next: take the script off the server but keep a copy, and find out how it got there before the site goes back online
 ```
 
 ## getting started
@@ -54,12 +60,22 @@ ids are derived from content, so scanning the same log twice gives the same ids,
 | :-- | :-- |
 | logins | brute force, password spraying, slow brute force that stays under the radar, probing for account names |
 | break ins | a login that succeeds after an attack, a login from a listed address |
-| privileges | sudo from a suspicious session, sudo by an account under attack, refused sudo |
+| websites | scans, attacks on known holes and whether they got an answer, web shells, commands of the web server's account |
+| privileges | sudo from a suspicious session, sudo by an account under attack, refused sudo, a web server that becomes another user |
 | commands | reverse shells, downloads piped into a shell, log and history removal, password hash access, new accounts, admin group changes, ssh keys, cron changes, disabled firewalls |
 | tools | scanners, password crackers, exploitation frameworks, raw network pipes |
 | network | port scans and traffic on common shell ports, from firewall log lines |
+| logs | entries that somebody made up in the name of another program, from journald |
 
 order matters everywhere. a user who logs in and *then* mistypes a password is not an intruder, and ordinary sudo use is not a finding.
+
+### attacks on websites
+
+every public website is asked for `/.env` and `/wp-login.php` all day, so asking alone is background. what counts is what came back:
+
+- an answer says nothing when the page always answers that way, or when it is the page that the site shows for everything it does not know. redirects and empty answers do not count either.
+- a script among the uploads, or a page that takes commands such as `?cmd=id`, is a **web shell** when it answers and nobody else uses it.
+- with auditd, the engine also sees what the account of the web server runs. a shop makes small pictures out of big ones, it does not ask `whoami`. when such a command starts within three seconds of a strange request, the finding names the address that sent it.
 
 ### the risk score
 
@@ -180,3 +196,4 @@ to add a rule, define a `Rule` in the matching file under `src/detect/`, return 
 - only text logs are read. windows event logs have to be forwarded as syslog.
 - timestamps without a timezone are taken as utc.
 - rules look for known patterns. an attacker who avoids them, or who edits the logs first, will not be seen.
+- access logs do not hold what is sent in a form. attacks in there, and guessing at the login page of a website, are not noticed.

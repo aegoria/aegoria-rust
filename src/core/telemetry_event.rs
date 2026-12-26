@@ -72,6 +72,21 @@ impl Request {
     pub fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or_default()
     }
+
+    // a redirect does not count: many servers send every plain http request to https that way
+    pub fn was_accepted(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    // some servers count the headers as well, so these two have a size without giving anything away
+    pub fn was_answered(&self) -> bool {
+        self.was_accepted() && self.size > 0 && !["HEAD", "OPTIONS"].contains(&self.method.as_str())
+    }
+
+    // there is no such page, or it is not for them
+    pub fn was_denied(&self) -> bool {
+        [403, 404, 410].contains(&self.status)
+    }
 }
 
 // central pipeline data type

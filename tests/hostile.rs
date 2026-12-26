@@ -86,6 +86,11 @@ fn odd_lines_never_panic() {
         "<34>1 ",
         "[a@1 b=\"]\"]",
         "\\",
+        "9.9.9.9 - - [10/Mar/2026:10:00:00 +0000] \"GET /?cmd=",
+        ";id %0a%2",
+        " HTTP/1.1\" 200 5",
+        "type=EXECVE msg=audit(1773136800.1:1): argc=9 a0=",
+        "{\"__REALTIME_TIMESTAMP\":\"1\",\"MESSAGE\":\"",
     ];
     // every ordered choice of three pieces, joined in two ways
     for a in pieces {
@@ -116,6 +121,26 @@ fn a_flood_of_made_up_names_stays_quick_and_small() {
     assert!(report.findings.len() <= 2_000);
     assert_eq!(report.findings_left_out, 18_002);
     assert!(report.findings.iter().any(|f| f.rule == "login_after_brute_force"));
+}
+
+#[test]
+fn a_flood_of_strange_requests_and_commands_stays_quick_and_small() {
+    let lines: Vec<String> = (0..20_000)
+        .flat_map(|i| {
+            let ip = format!("9.9.{}.{}", i / 256, i % 256);
+            let stamp = format!("msg=audit(1773136800.{}:{i}):", i / 100);
+            [
+                format!(r#"{ip} - - [10/Mar/2026:10:00:00 +0000] "GET /{i}?cmd=id HTTP/1.1" 200 {i} "-" "-""#),
+                format!("node=web type=SYSCALL {stamp} uid=33"),
+                format!("node=web type=EXECVE {stamp} argc=1 a0=\"id\""),
+                format!("node=web type=CWD {stamp}"),
+            ]
+        })
+        .collect();
+    let started = Instant::now();
+    let report = report(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(started.elapsed().as_secs() < 15, "{:?}", started.elapsed());
+    assert!(report.findings.len() <= 2_000 && report.findings_left_out > 0);
 }
 
 #[test]

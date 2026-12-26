@@ -20,6 +20,7 @@ pub const TACTICS: &[&str] = &[
 
 const TECHNIQUES: &[(&str, &str)] = &[
     ("T1003.008", "/etc/passwd and /etc/shadow"),
+    ("T1036", "masquerading"),
     ("T1046", "network service discovery"),
     ("T1053.003", "scheduled task: cron"),
     ("T1059", "command and scripting interpreter"),
@@ -37,10 +38,13 @@ const TECHNIQUES: &[(&str, &str)] = &[
     ("T1110.003", "password spraying"),
     ("T1136.001", "create local account"),
     ("T1190", "exploit public facing application"),
+    ("T1505.003", "web shell"),
     ("T1548.003", "sudo and sudo caching"),
     ("T1571", "non standard port"),
     ("T1589", "gather victim identity information"),
     ("T1595", "active scanning"),
+    ("T1595.002", "vulnerability scanning"),
+    ("T1595.003", "wordlist scanning"),
     ("T1685.006", "clear linux or mac system logs"),
     ("T1686", "disable or modify system firewall"),
 ];

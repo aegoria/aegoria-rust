@@ -4,8 +4,9 @@
 use chrono::{DateTime, Utc};
 
 use crate::core::log_source::LogSource;
-use crate::core::telemetry_event::{EventType, Outcome, Request, Severity, TelemetryEvent};
-use crate::utils::text::{address, hex};
+use crate::core::telemetry_event::{EventType, Request, Severity, TelemetryEvent};
+use crate::detect::web::signs;
+use crate::utils::text::{address, hex, printable};
 
 // 203.0.113.9 - alice [24/Dec/2026:10:00:00 +0100] "GET /a?b=c HTTP/1.1" 200 512 "referrer" "agent"
 struct Entry {
@@ -19,20 +20,20 @@ struct Entry {
 pub fn parse_access(line: &str, device_id: &str) -> Option<TelemetryEvent> {
     let entry = read(line)?;
     let request = entry.request;
+    let severity = if signs(&request).is_empty() { Severity::Info } else { Severity::Medium };
     let mut event = TelemetryEvent::new(
         device_id.into(),
         String::new(),
         entry.timestamp,
         EventType::WebRequest,
         LogSource::WebServer,
-        Severity::Info,
+        severity,
         line.into(),
     );
     event.message = format!("{} {} {}", request.method, request.target, request.status);
     event.source_ip = Some(entry.source_ip);
     event.username = Some(entry.user).filter(|user| !user.is_empty() && user != "-");
     event.protocol = Some("http".into());
-    event.outcome = Some(if request.status < 400 { Outcome::Success } else { Outcome::Failure });
     event.request = Some(request);
     Some(event)
 }
@@ -68,7 +69,8 @@ fn read(line: &str) -> Option<Entry> {
         user: words.collect::<Vec<_>>().join(" "),
         request: Request {
             method: method.into(),
-            target: decode(target),
+            // make_safe would do this later. the rules have to see the same text before and after
+            target: printable(&decode(target)).into_owned(),
             status,
             size,
             agent: String::from_utf8_lossy(&replace(agent.as_bytes(), escaped)).into_owned(),
@@ -178,7 +180,6 @@ mod tests {
             parse(r#"2001:db8::7 - alice [10/Mar/2026:11:00:00 +0100] "GET / HTTP/1.1" 401 -"#);
         assert_eq!(ipv6.source_ip.as_deref(), Some("2001:db8::7"));
         assert_eq!(ipv6.username.as_deref(), Some("alice"));
-        assert_eq!(ipv6.outcome, Some(Outcome::Failure));
     }
 
     #[test]
@@ -214,12 +215,11 @@ mod tests {
 
     #[test]
     fn whatever_reaches_a_web_server_is_kept() {
-        for (sent, target) in [(r"\x16\x03\x01\x02", "\u{16}\u{3}\u{1}\u{2}"), ("-", "-"), ("", "")]
-        {
+        for sent in [r"\x16\x03\x01\x02", "-", ""] {
             let line =
                 format!(r#"6.6.6.6 - - [10/Mar/2026:11:00:00 +0100] "{sent}" 400 150 "-" "-""#);
             let request = parse(&line).request.unwrap();
-            assert_eq!((request.method.as_str(), request.target.as_str()), ("", target));
+            assert_eq!((request.method.as_str(), request.target.as_str()), ("", sent));
         }
     }
 

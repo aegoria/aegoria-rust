@@ -25,7 +25,7 @@ use crate::risk::scoring_engine::ScoringEngine;
 use crate::threat_intel::intel_engine::IntelEngine;
 
 // how the message of a forged entry begins. the name and the text it came with follow
-const FORGED: &str = "claims to be ";
+pub(crate) const FORGED: &str = "claims to be ";
 
 // parses the lines of one source, whatever format each has. event ids are derived from the line itself, so
 // scanning the same log twice gives the same ids and downstream storage can skip what it already has
@@ -428,14 +428,15 @@ mod tests {
     }
 
     #[test]
-    fn a_made_up_account_is_no_finding() {
+    fn a_made_up_account_is_no_account() {
         let line = "new user: name=eve, UID=0, GID=0, home=/root, shell=/bin/bash, from=none";
         let useradd = |uid: &str, file: &str| {
             written("useradd", line, json!({ "_UID": uid, "_COMM": "useradd", "_EXE": file }))
         };
-        assert_eq!(detect(&[useradd("0", "/usr/sbin/useradd")]).len(), 1);
-        let made_up = useradd("1000", "/tmp/useradd");
-        assert!(made_up.is_forged && detect(&[made_up]).is_empty());
+        let rules =
+            |event| -> Vec<String> { detect(&[event]).into_iter().map(|f| f.rule).collect() };
+        assert_eq!(rules(useradd("0", "/usr/sbin/useradd")), ["account_created"]);
+        assert_eq!(rules(useradd("1000", "/tmp/useradd")), ["forged_log_entry"]);
     }
 
     #[test]

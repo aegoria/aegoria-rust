@@ -5,8 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 
 use super::finding::{Finding, Rule, capped, list, unique};
+use super::web::{SHELLS, first_word};
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
+use crate::engine::FORGED;
 use crate::threat_intel::ip_reputation::LISTED_TAG;
+use crate::utils::text::cut;
 
 const BURST_ATTEMPTS: u64 = 5;
 const SLOW_ATTEMPTS: u32 = 15;
@@ -81,8 +84,18 @@ const SERVICE_SWITCH: Rule = Rule {
     technique: "T1078.003",
     recommendation: "look for a web shell: a web server has no reason to become another user",
 };
+const FORGED_ENTRY: Rule = Rule {
+    name: "forged_log_entry",
+    severity: Severity::High,
+    tactic: "stealth",
+    technique: "T1036",
+    recommendation: "somebody on this machine makes up log entries: trust only the journal, and find out which account it was",
+};
 // accounts web servers run as. nobody logs in with them
-const WEB_ACCOUNTS: &[&str] = &["www-data", "apache", "nginx", "httpd", "tomcat", "nobody"];
+pub(super) const WEB_ACCOUNTS: &[&str] = &[
+    "www-data", "apache", "nginx", "httpd", "http", "www", "wwwrun", "caddy", "lighttpd", "tomcat",
+    "nobody",
+];
 
 pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
     let attacks = find_attacks(events);
@@ -94,6 +107,7 @@ pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
     findings.extend(escalations(events, &attacks, &suspicious));
     findings.extend(denied_sudo(events));
     findings.extend(service_switches(events));
+    findings.extend(forged_entries(events));
     findings
 }
 
@@ -345,12 +359,23 @@ fn escalations(
         .collect()
 }
 
+// "su - root", "bash -p", or a program that is told to start a shell, such as "tar --x=exec=/bin/sh".
+// a shell with a script is something the site was set up to do
+fn opens_a_shell(command: &str) -> bool {
+    let words: Vec<&str> = command.split([' ', '=']).map(first_word).collect();
+    words.iter().enumerate().any(|(at, word)| {
+        let is_bare = words[at + 1..].iter().all(|word| word.starts_with('-'));
+        *word == "su" || SHELLS.contains(word) && is_bare
+    })
+}
+
 fn service_switches(events: &[&TelemetryEvent]) -> Vec<Finding> {
     let mut by_account: BTreeMap<(&str, &str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
     for &event in events.iter().filter(|e| {
         e.event_type == EventType::PrivilegeEscalation
             && e.outcome == Some(Outcome::Success)
-            && e.process_name.as_deref() == Some("su")
+            && (e.process_name.as_deref() == Some("su")
+                || e.command.as_deref().is_some_and(opens_a_shell))
     }) {
         let (Some(user), Some(target)) =
             (event.username.as_deref(), event.privilege_level.as_deref())
@@ -364,10 +389,37 @@ fn service_switches(events: &[&TelemetryEvent]) -> Vec<Finding> {
     by_account
         .into_iter()
         .map(|((host, user, target), evidence)| {
+            let how = evidence[0].process_name.as_deref().unwrap_or("su");
             SERVICE_SWITCH.finding(
                 &[host, user, target],
                 format!("{user} became {target} on {host}"),
-                format!("the web server account {user} switched to {target} with su"),
+                format!("the web server account {user} switched to {target} with {how}"),
+                None,
+                &evidence,
+            )
+        })
+        .collect()
+}
+
+// only journald can tell
+fn forged_entries(events: &[&TelemetryEvent]) -> Vec<Finding> {
+    let mut by_name: BTreeMap<(&str, &str), Vec<&TelemetryEvent>> = BTreeMap::new();
+    for &event in events.iter().filter(|e| e.is_forged) {
+        let claim = event.message.strip_prefix(FORGED).unwrap_or(&event.message);
+        let name = claim.split(": ").next().unwrap_or_default();
+        by_name.entry((&event.hostname, name)).or_default().push(event);
+    }
+    by_name
+        .into_iter()
+        .map(|((host, name), evidence)| {
+            let program = evidence[0].process_name.as_deref().unwrap_or("another program");
+            FORGED_ENTRY.finding(
+                &[host, name],
+                format!("log entries in the name of {name} on {host}"),
+                format!(
+                    "{program} wrote them, not {name}. the first {}",
+                    cut(&evidence[0].message, 200)
+                ),
                 None,
                 &evidence,
             )
@@ -510,6 +562,45 @@ mod tests {
             rules(&["Mar 10 10:00:00 web su[7]: Successful su for root by alice".into()])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_web_server_that_gets_a_shell_through_sudo_is_suspicious() {
+        let sudo = |user: &str, command: &str| {
+            rules(&[format!(
+                "Mar 10 10:00:00 web sudo: {user} : PWD=/ ; USER=root ; COMMAND={command}"
+            )])
+        };
+        for command in [
+            "/bin/bash",
+            "/usr/bin/bash -p",
+            "/usr/bin/su -",
+            "/bin/sh -c /bin/sh",
+            "/usr/bin/tar -cf /dev/null x --checkpoint=1 --checkpoint-action=exec=/bin/sh",
+        ] {
+            assert_eq!(sudo("www-data", command), ["service_account_switch"], "{command}");
+            assert!(sudo("alice", command).is_empty(), "{command}");
+        }
+        // what a site may have been set up to do
+        for command in [
+            "/usr/bin/systemctl reload php8.2-fpm",
+            "/bin/bash /srv/deploy.sh",
+            "/bin/sh -c /srv/deploy.sh",
+            "/usr/bin/tar -czf /srv/backup.tgz /srv/shop",
+        ] {
+            assert!(sudo("www-data", command).is_empty(), "{command}");
+        }
+    }
+
+    #[test]
+    fn made_up_log_entries_are_shown_once_per_name() {
+        let entry = |second: u32, user: u32| {
+            format!(
+                r#"{{"__REALTIME_TIMESTAMP":"17731368{second:02}000000","_HOSTNAME":"web","SYSLOG_IDENTIFIER":"sshd","_UID":"{user}","MESSAGE":"Accepted password for alice from 9.9.9.9 port 1 ssh2"}}"#
+            )
+        };
+        assert_eq!(rules(&[entry(1, 33), entry(5, 33)]), ["forged_log_entry"]);
+        assert!(rules(&[entry(1, 0), entry(5, 0)]).is_empty());
     }
 
     #[test]

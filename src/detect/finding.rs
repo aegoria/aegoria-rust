@@ -66,7 +66,13 @@ impl Rule {
             technique: self.technique.into(),
             technique_name: mitre::technique_name(self.technique).into(),
             hosts: unique(evidence.iter().map(|e| e.hostname.as_str())),
-            users: unique(evidence.iter().filter_map(|e| e.username.as_deref())),
+            // whoever asks a website for something can write any name into the request
+            users: unique(
+                evidence
+                    .iter()
+                    .filter(|e| e.request.is_none())
+                    .filter_map(|e| e.username.as_deref()),
+            ),
             source_ip: source_ip.map(String::from),
             first_seen: first,
             last_seen: last,

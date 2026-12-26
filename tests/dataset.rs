@@ -99,21 +99,36 @@ fn what_an_intruder_does_on_a_web_server_is_seen() {
     // the file starts in the middle of the first event, so nobody knows who that was
     assert_eq!(events.iter().filter(|e| e.username.is_none()).count(), 1);
     assert!(events.iter().all(|e| e.hostname == "shop-01"));
+}
 
-    // the new account is in the log of auditd and in the journal
+#[test]
+fn an_attack_on_the_shop_is_one_story() {
     let report = report(&["web"]);
+    // the new account is in the log of auditd and in the journal, and refused attacks came from two strangers
     assert_eq!(
         rules(&report),
         [
             "account_created",
             "account_created",
             "credential_file_access",
+            "forged_log_entry",
             "login_from_listed_address",
             "reverse_shell",
+            "service_account_switch",
+            "web_account_commands",
+            "web_attack_refused",
+            "web_attack_refused",
+            "web_scan",
+            "web_shell",
         ]
     );
-    assert_eq!(report.incidents.len(), 1);
-    assert_eq!(report.incidents[0].hosts, ["shop-01"]);
+    let [takeover, others] = report.incidents.as_slice() else { panic!("{:?}", report.incidents) };
+    assert_eq!(takeover.title, "host takeover on shop-01 from 203.0.113.50");
+    assert_eq!(takeover.finding_ids.len(), 11);
+    assert!(others.background && others.source_ips == ["198.51.100.200"]);
+    // auditd does not say who asked for the commands, the access log does
+    let commands = report.findings.iter().find(|f| f.rule == "web_account_commands").unwrap();
+    assert_eq!(commands.source_ip.as_deref(), Some("203.0.113.50"));
 }
 
 #[test]
