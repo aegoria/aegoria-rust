@@ -5,6 +5,7 @@ use std::time::Instant;
 use anyhow::{Context, bail};
 use walkdir::WalkDir;
 
+use aegoria_rust::collector::volume::{Volume, busiest};
 use aegoria_rust::collector::{read_stdin, read_tail};
 use aegoria_rust::engine;
 use aegoria_rust::reports::report_builder::SecurityReport;
@@ -90,12 +91,13 @@ fn demo_logs() -> anyhow::Result<PathBuf> {
 
 fn print_report(paths: &[PathBuf], options: &Options) -> anyhow::Result<()> {
     let started = Instant::now();
-    let mut sources = Vec::new();
+    let (mut sources, mut logs) = (Vec::new(), Vec::new());
     let mut read = |path: PathBuf, lines: Vec<String>| {
         let mut events = engine::parse_lines(lines.iter().map(String::as_str), "cli-scan");
         if let Some(year) = options.year {
             engine::set_year(&mut events, year);
         }
+        logs.push(Volume::of(&path, lines.len(), &events));
         sources.push((path, events));
     };
     for path in paths {
@@ -121,7 +123,8 @@ fn print_report(paths: &[PathBuf], options: &Options) -> anyhow::Result<()> {
     let intel = IntelEngine::with_list(config.intel_file.as_deref().map(Path::new))?;
     let host = options.host.as_deref().or(config.log_host.as_deref());
     let mut events = engine::merge(sources, host);
-    let report = engine::analyze(&mut events, &intel, started);
+    let mut report = engine::analyze(&mut events, &intel, started);
+    report.logs = busiest(logs);
 
     if options.summary {
         print_summary(&report);
@@ -135,6 +138,10 @@ fn print_report(paths: &[PathBuf], options: &Options) -> anyhow::Result<()> {
         report.risk_score,
         started.elapsed()
     );
+    for log in report.logs.iter().take(3) {
+        let Volume { path, lines, events_per_day, .. } = log;
+        eprintln!("about {events_per_day} events a day from {path} ({lines} lines read)");
+    }
     Ok(())
 }
 

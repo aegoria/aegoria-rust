@@ -37,7 +37,7 @@ cargo run -- scan /var/log      # analyze your own files or folders, - for stand
 cargo run                       # start the api on 127.0.0.1:3000
 ```
 
-without `--summary` the commands print the full report as json on stdout. everything else goes to stderr.
+without `--summary` the commands print the full report as json on stdout. everything else goes to stderr, also which three logs are the busiest and about how many events a day they bring. look at that before you follow a new one. the report has the numbers of every log under `logs`, in live mode for the last day.
 
 ## how it works
 

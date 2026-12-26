@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::TimeDelta;
+use chrono::{TimeDelta, Utc};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, timeout_at};
@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::api::server::ReportStore;
 use crate::collector::hosts::Hosts;
 use crate::collector::read_tail;
+use crate::collector::volume::{Meter, busiest};
 use crate::core::telemetry_event::{Request, Severity, TelemetryEvent};
 use crate::detect::finding::Finding;
 use crate::detect::incident::Incident;
@@ -124,6 +125,7 @@ pub struct Window {
 struct Log {
     path: PathBuf,
     parser: LineParser,
+    meter: Meter,
     // the machine it is from, once a line did not say so. it stays, or incidents would change their ids
     host: Option<String>,
 }
@@ -135,7 +137,13 @@ impl Window {
             let lines = read_tail(path, 1_000).unwrap_or_default();
             hosts.learn(path, &engine::parse_lines(lines.iter().map(String::as_str), ""));
         }
-        let log = |path| Log { path, parser: LineParser::new("aegoria-stream"), host: None };
+        let now = Utc::now();
+        let log = |path| Log {
+            path,
+            parser: LineParser::new("aegoria-stream"),
+            meter: Meter::new(now),
+            host: None,
+        };
         Self {
             logs: logs.into_iter().map(log).collect(),
             sources: Sources::default(),
@@ -154,11 +162,13 @@ impl Window {
         lines: &[(usize, String)],
         intel: &IntelEngine,
     ) -> Option<SecurityReport> {
-        let started = Instant::now();
+        let (started, now) = (Instant::now(), Utc::now());
         let mut batch = Vec::new();
         for (number, line) in lines {
             let log = &mut self.logs[*number];
-            let Some(mut event) = log.parser.parse(line) else { continue };
+            let event = log.parser.parse(line);
+            log.meter.count(now, 1, usize::from(event.is_some()));
+            let Some(mut event) = event else { continue };
             if event.hostname.is_empty() {
                 let host = log.host.get_or_insert_with(|| self.hosts.of(&log.path));
                 event.hostname.clone_from(host);
@@ -178,6 +188,7 @@ impl Window {
         report.report_id = self.report_id;
         report.revision = self.revision;
         report.mode = ReportMode::Stream;
+        report.logs = busiest(self.logs.iter().map(|l| l.meter.volume(&l.path, now)).collect());
         Some(report)
     }
 
@@ -280,6 +291,8 @@ mod tests {
         assert_eq!(second.incidents.len(), 1);
         assert_eq!(second.report_id, first.report_id);
         assert_eq!((first.revision, second.revision), (1, 2));
+        let volumes = second.logs.iter().map(|log| (log.path.as_str(), log.lines, log.events));
+        assert!(volumes.eq([("logs/auth.log", 5, 5), ("logs/nginx/access.log", 0, 0)]));
         assert!(window.update(&[(0, "garbage".into())], &intel).is_none());
     }
 

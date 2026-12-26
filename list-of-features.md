@@ -119,6 +119,7 @@ order matters in every rule. someone who logs in and then mistypes a password is
 - it keeps going when log files are rotated
 - it looks at the whole session at once, so a slow attack is still seen from its first step
 - an attack that is bigger than the memory of the session stays one incident
+- every report says how many lines and events each log brought and about how many events a day that is, so one that floods the others can be found
 - `scripts/simulate_attack.py` writes a harmless fake attack into the log files to try it out
 
 ## threat intelligence

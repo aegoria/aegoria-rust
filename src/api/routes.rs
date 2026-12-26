@@ -11,6 +11,7 @@ use tracing::{info, warn};
 
 use super::server::{AppState, version};
 use crate::collector::read_tail;
+use crate::collector::volume::{Volume, busiest};
 use crate::engine;
 use crate::reports::report_builder::SecurityReport;
 
@@ -64,14 +65,16 @@ pub async fn post_scan(State(state): State<AppState>) -> Result<Json<Value>, Fai
     // file reads and analysis are blocking work, keep them off the async threads
     let result = tokio::task::spawn_blocking(move || {
         let mut lines_collected = 0;
-        let mut sources = Vec::new();
+        let (mut sources, mut logs) = (Vec::new(), Vec::new());
         let mut unreadable = Vec::new();
         for path in config.logs() {
             match read_tail(path, config.max_scan_lines) {
                 Ok(lines) => {
                     lines_collected += lines.len();
-                    let lines = lines.iter().map(String::as_str);
-                    sources.push((path.into(), engine::parse_lines(lines, "aegoria-local")));
+                    let events =
+                        engine::parse_lines(lines.iter().map(String::as_str), "aegoria-local");
+                    logs.push(Volume::of(path, lines.len(), &events));
+                    sources.push((path.into(), events));
                 }
                 Err(e) => {
                     warn!("scan: {e:#}, continuing without it");
@@ -83,7 +86,9 @@ pub async fn post_scan(State(state): State<AppState>) -> Result<Json<Value>, Fai
             return None;
         }
         let mut events = engine::merge(sources, config.log_host.as_deref());
-        Some((lines_collected, unreadable, engine::analyze(&mut events, &intel, started)))
+        let mut report = engine::analyze(&mut events, &intel, started);
+        report.logs = busiest(logs);
+        Some((lines_collected, unreadable, report))
     })
     .await
     .map_err(|_| failure(StatusCode::INTERNAL_SERVER_ERROR, "scan failed"))?;
