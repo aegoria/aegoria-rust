@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::Duration;
 
 use super::auth::WEB_ACCOUNTS;
+use super::command_line::{SHELLS, Step, file_name, steps};
 use super::finding::{Finding, Rule, list, times, unique};
 use crate::core::telemetry_event::{EventType, Request, Severity, TelemetryEvent};
 use crate::utils::text::cut;
@@ -161,7 +162,6 @@ const LONG_COMMANDS: &[&str] = &[
     "cat", "wget", "curl", "nc", "ncat", "bash", "sh", "python", "python3", "perl", "php", "find",
     "chmod", "echo", "ping", "sleep", "sudo", "ip", "ss", "nslookup", "certutil",
 ];
-pub(super) const SHELLS: &[&str] = &["sh", "bash", "dash", "ash", "zsh", "ksh"];
 
 // folders for what visitors send in, where no program belongs
 const UPLOADS: &[&str] = &["uploads", "userfiles", "attachments", "avatars"];
@@ -192,14 +192,8 @@ pub fn signs(request: &Request) -> Vec<&'static str> {
     found
 }
 
-// the name of the program, without its folder
-pub(super) fn first_word(text: &str) -> &str {
-    let word = text.split_whitespace().next().unwrap_or_default();
-    word.rsplit('/').next().unwrap_or(word)
-}
-
 fn is_command(text: &str) -> bool {
-    let word = first_word(text);
+    let word = file_name(text);
     let arguments = text.trim().split_once(' ').map_or("", |(_, rest)| rest.trim());
     // a file, an option, a number, an address
     let is_exact = arguments.contains(|c: char| !c.is_alphabetic() && c != ' ');
@@ -435,21 +429,11 @@ fn events<'a>(hits: &[&Hit<'a>]) -> Vec<&'a TelemetryEvent> {
     hits.iter().map(|hit| hit.0).collect()
 }
 
-// "sh -c id; uname -a" to "id" and "uname -a"
-fn steps(command: &str) -> impl Iterator<Item = &str> {
-    let is_shell = SHELLS.contains(&first_word(command));
-    let script = command.split_once(" -c ").filter(|_| is_shell).map_or(command, |(_, rest)| rest);
-    script
-        .split([';', '|', '&', '`', '(', ')', '\n'])
-        .map(str::trim)
-        .filter(|step| !step.is_empty())
-}
-
 // what people type who want to know where they have ended up. the short forms that scripts use, such as
 // "id -u" and "uname -s", are not here
-fn looks_around(step: &str) -> bool {
-    let rest = step.split_once(' ').map_or("", |(_, rest)| rest.trim());
-    match first_word(step) {
+fn looks_around(step: &Step) -> bool {
+    let rest = step.command.split_once(' ').map_or("", |(_, rest)| rest.trim());
+    match step.program {
         "whoami" | "ifconfig" | "netstat" | "w" | "who" | "last" | "lastlog" => true,
         "id" | "pwd" | "hostname" | "ls" => rest.is_empty() || rest.starts_with("-l"),
         "uname" => rest == "-a",
@@ -463,27 +447,25 @@ fn looks_around(step: &str) -> bool {
 }
 
 // a shell somebody sits in front of. "sendmail -t -i" is how php sends mail
-fn is_interactive(command: &str) -> bool {
-    let options =
-        |step: &str| step.split(' ').skip(1).take_while(|w| w.starts_with('-')).any(|w| w == "-i");
-    steps(command).any(|step| SHELLS.contains(&first_word(step)) && options(step))
-        || command.contains("pty.spawn")
-        || command.starts_with("script -q")
+fn is_interactive(step: &Step) -> bool {
+    let mut options = step.arguments().take_while(|word| word.starts_with('-'));
+    SHELLS.contains(&step.program) && options.any(|option| option == "-i")
+        || step.command.contains("pty.spawn")
+        || step.command.starts_with("script -q")
 }
 
 // what the site itself would hardly run
-fn telling(command: &str) -> Vec<&str> {
-    if is_interactive(command) {
-        return vec![command];
-    }
-    steps(command).filter(|step| looks_around(step)).collect()
+fn telling(event: &TelemetryEvent) -> Vec<Step<'_>> {
+    let mut steps = steps(event);
+    steps.retain(|step| is_interactive(step) || looks_around(step));
+    steps
 }
 
 // a command of a web server's account that somebody else must have asked for
 pub fn is_telling(event: &TelemetryEvent) -> bool {
     event.event_type == EventType::ProcessExecution
         && event.username.as_deref().is_some_and(|user| WEB_ACCOUNTS.contains(&user))
-        && event.command.as_deref().is_some_and(|command| !telling(command).is_empty())
+        && !telling(event).is_empty()
 }
 
 // needs auditd, with a rule that logs what is started
@@ -497,13 +479,14 @@ fn account_commands(events: &[&TelemetryEvent], hits: &[Hit]) -> Vec<Finding> {
     for ((host, user), commands) in by_account {
         for session in commands.chunk_by(|a, b| b.timestamp - a.timestamp <= Duration::minutes(30))
         {
-            let typed = || session.iter().filter_map(|e| e.command.as_deref());
+            let mut steps: Vec<Step> = session.iter().flat_map(|event| telling(event)).collect();
             let mut known = HashSet::new();
-            let new = typed().flat_map(telling).filter(|step| known.insert(*step));
-            let shown: Vec<String> = new.map(|step| cut(step, 80).to_string()).collect();
-            if shown.len() < LOOKING_AROUND && !typed().any(is_interactive) {
+            steps.retain(|step| known.insert(step.command));
+            if steps.len() < LOOKING_AROUND && !steps.iter().any(is_interactive) {
                 continue;
             }
+            let shown: Vec<String> =
+                steps.iter().map(|step| cut(step.command, 80).to_string()).collect();
             let from = who_asked(session, hits);
             findings.push(ACCOUNT_COMMANDS.finding(
                 &[host, user],

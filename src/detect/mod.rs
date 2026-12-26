@@ -2,6 +2,7 @@
 // findings into incidents (one story an analyst can act on)
 
 pub mod auth;
+pub mod command_line;
 pub mod commands;
 pub mod finding;
 pub mod incident;

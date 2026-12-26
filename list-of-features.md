@@ -54,6 +54,7 @@ everything the detection engine does, grouped by topic. for how it works step by
 - new ssh keys
 - cron changes
 - turning off the firewall
+- looking at these files, or cleaning up old logs, is not a finding
 
 ### tools
 

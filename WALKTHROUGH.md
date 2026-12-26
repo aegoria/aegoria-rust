@@ -68,11 +68,14 @@ all rules live in `src/detect/`. each one has a name, a severity, an att&ck stag
 | `auth.rs` | brute force, password spraying, slow guessing, probing for account names, a login that works after an attack, a login from a listed address, risky sudo, a web server becoming another user, log entries in a false name |
 | `web.rs` | scans of a website, attacks on known holes and whether the server answered, web shells, what the account of the web server runs |
 | `commands.rs` | reverse shells, downloads run straight away, deleted logs and history, reading password hashes, new accounts, admin group changes, ssh keys, cron changes, a firewall turned off |
+| `command_line.rs` | finds nothing itself. it takes a line apart into the programs it starts, also behind `sudo`, `sh -c`, pipes, loops and quotes, for the files around it |
 | `tools.rs` | scanners, password crackers, exploit kits, raw network pipes |
 | `network.rs` | port scans and traffic on ports that shells like to use, from firewall lines |
 | `mitre.rs` | the names and stages of every att&ck technique used, following att&ck 20 |
 
 **order matters.** rules see events in time order. someone who logs in and then mistypes a password is not an intruder. guessing *before* a login that works is.
+
+**looking is not changing.** auditd logs every program, and most of them only look at the files these rules are about: `ls`, `stat`, the checks in cron. so `commands.rs` knows which programs show a file and which can change it, and that packages clean up rotated logs. its tests have an ordinary day of an administrator next to the commands of an attacker.
 
 ## 5. how findings become incidents
 

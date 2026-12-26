@@ -90,7 +90,7 @@ fn parse_firewall(message: &str) -> Option<Packet> {
 // cron: "(root) CMD (command line)"
 fn parse_cron(message: &str) -> Option<(String, String)> {
     let (user, rest) = message.strip_prefix('(')?.split_once(") CMD (")?;
-    Some((user.to_string(), rest.trim_end_matches(')').trim().to_string()))
+    Some((user.to_string(), rest.strip_suffix(')').unwrap_or(rest).trim().to_string()))
 }
 
 fn words(text: &str) -> Vec<&str> {

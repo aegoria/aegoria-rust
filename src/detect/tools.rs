@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use super::command_line::{file_name, steps};
 use super::finding::{Finding, Rule, times};
+use crate::core::log_source::LogSource;
 use crate::core::telemetry_event::{EventType, Severity, TelemetryEvent};
 
 const SCANNER: Rule = Rule {
@@ -17,7 +19,10 @@ const GUESSER: Rule = Rule { tactic: "credential access", technique: "T1110.001"
 const EXPLOIT: Rule = Rule { tactic: "initial access", technique: "T1190", ..SCANNER };
 const TUNNEL: Rule = Rule { tactic: "command and control", technique: "T1571", ..SCANNER };
 
-const TOOLS: &[(&str, &Rule, &str)] = &[
+// name, rule and what it is
+type Tool = (&'static str, &'static Rule, &'static str);
+
+const TOOLS: &[Tool] = &[
     ("nmap", &SCANNER, "network scanner"),
     ("masscan", &SCANNER, "network scanner"),
     ("rustscan", &SCANNER, "network scanner"),
@@ -41,10 +46,18 @@ const TOOLS: &[(&str, &Rule, &str)] = &[
 ];
 
 // "/usr/bin/nc" and "hashcat.exe" match, "launchd" does not match "nc"
-fn lookup(program: &str) -> Option<&'static (&'static str, &'static Rule, &'static str)> {
+fn lookup(program: &str) -> Option<&'static Tool> {
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
     let name = file.strip_suffix(".exe").unwrap_or(&file);
     TOOLS.iter().find(|(tool, _, _)| *tool == name)
+}
+
+// auditd has an event of its own for whatever a shell or sudo starts, the other logs only show the line
+fn launched(event: &TelemetryEvent) -> Option<&'static Tool> {
+    match event.source {
+        LogSource::Audit => event.command.as_deref().map(file_name).and_then(lookup),
+        _ => steps(event).iter().find_map(|step| lookup(step.program)),
+    }
 }
 
 pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
@@ -56,9 +69,7 @@ pub fn detect(events: &[&TelemetryEvent]) -> Vec<Finding> {
             .as_deref()
             .filter(|_| event.event_type == EventType::ProcessExecution)
             .and_then(lookup);
-        let launched =
-            event.command.as_deref().and_then(|c| c.split_whitespace().next()).and_then(lookup);
-        if let Some((tool, rule, kind)) = process.or(launched) {
+        if let Some((tool, rule, kind)) = process.or_else(|| launched(event)) {
             seen.entry((&event.hostname, tool))
                 .or_insert_with(|| (rule, kind, Vec::new()))
                 .2

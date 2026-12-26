@@ -69,6 +69,8 @@ ids are derived from content, so scanning the same log twice gives the same ids,
 
 order matters everywhere. a user who logs in and *then* mistypes a password is not an intruder, and ordinary sudo use is not a finding.
 
+commands are read the way a shell reads them. what counts is which program is started and what it is told, not that a word stands somewhere in the line. `cat /etc/crontab`, `sudo usermod -aG docker bob` and a cleanup of rotated logs are an ordinary day.
+
 ### attacks on websites
 
 every public website is asked for `/.env` and `/wp-login.php` all day, so asking alone is background. what counts is what came back:
@@ -76,6 +78,8 @@ every public website is asked for `/.env` and `/wp-login.php` all day, so asking
 - an answer says nothing when the page always answers that way, or when it is the page that the site shows for everything it does not know. redirects and empty answers do not count either.
 - a script among the uploads, or a page that takes commands such as `?cmd=id`, is a **web shell** when it answers and nobody else uses it.
 - with auditd, the engine also sees what the account of the web server runs. a shop makes small pictures out of big ones, it does not ask `whoami`. when such a command starts within three seconds of a strange request, the finding names the address that sent it.
+
+what that means for the public logs of two real sites: 111 days of [secrepo.com](https://www.secrepo.com) (195,862 requests) are 52 incidents of background and 31 of medium severity, one day of [an online shop](https://doi.org/10.5281/zenodo.18895701) (178,939 requests) is a single one of background, and none of them says that something got through.
 
 ### the risk score
 

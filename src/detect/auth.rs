@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 
+use super::command_line::{SHELLS, file_name};
 use super::finding::{Finding, Rule, capped, list, unique};
-use super::web::{SHELLS, first_word};
 use crate::core::telemetry_event::{EventType, Outcome, Severity, TelemetryEvent};
 use crate::engine::FORGED;
 use crate::threat_intel::ip_reputation::LISTED_TAG;
@@ -362,7 +362,7 @@ fn escalations(
 // "su - root", "bash -p", or a program that is told to start a shell, such as "tar --x=exec=/bin/sh".
 // a shell with a script is something the site was set up to do
 fn opens_a_shell(command: &str) -> bool {
-    let words: Vec<&str> = command.split([' ', '=']).map(first_word).collect();
+    let words: Vec<&str> = command.split([' ', '=']).map(file_name).collect();
     words.iter().enumerate().any(|(at, word)| {
         let is_bare = words[at + 1..].iter().all(|word| word.starts_with('-'));
         *word == "su" || SHELLS.contains(word) && is_bare
